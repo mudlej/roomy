@@ -249,6 +249,18 @@ def update_offer():
 
         def bar():
             return window.facts().get("update") or ""
+
+        def runs_from_the_copy():
+            """Whether a program runs from the file that is at the copy's path now, not from the one it replaced."""
+            now = copy.stat()
+            for exe in Path("/proc").glob("[0-9]*/exe"):
+                try:
+                    runs = exe.stat()
+                except OSError:
+                    continue
+                if (runs.st_dev, runs.st_ino) == (now.st_dev, now.st_ino):
+                    return True
+            return False
         preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "roomy" / "preferences.toml"
 
         def daily_is_off():
@@ -256,6 +268,7 @@ def update_offer():
         try:
             window.wait_for_facts()
             d["quiet_at_start"] = bar() == ""
+            d["ran_from_the_old_file"] = runs_from_the_copy()
             window.tell("update", "daily")
             d["daily_switched_off"] = until(daily_is_off, timeout=5)
             window.tell("update", "daily")
@@ -268,9 +281,11 @@ def update_offer():
             d["bar"] = bar()
             d["file_replaced"] = copy.stat().st_ino != before and copy.read_bytes() == SINGLE_FILE.read_bytes()
             d["left_beside_it"] = sorted(p.name for p in place.iterdir() if p.name.startswith("."))
+            d["new_file_ran_too_early"] = runs_from_the_copy()
             at = window.facts().get("t", 0)
             window.tell("update", "press")
             d["restarted"] = until(lambda: window.facts().get("t", at) < at and bar() == "")
+            d["runs_from_the_new_file"] = runs_from_the_copy()
             expect(d, d["quiet_at_start"], "a test run looked for updates without being asked")
             expect(d, d["daily_switched_off"] and d["daily_switched_on"], "the menu's daily switch was not kept")
             expect(d, d["offered"], "the window did not offer the newer release")
@@ -278,6 +293,8 @@ def update_offer():
             expect(d, d["file_replaced"], "the single file was not replaced by the release")
             expect(d, not d["left_beside_it"], "the update left files beside the single file")
             expect(d, d["restarted"], "the window did not start again after the update")
+            expect(d, d["ran_from_the_old_file"] and not d["new_file_ran_too_early"] and d["runs_from_the_new_file"],
+                   "the window that started again does not run from the release")
         finally:
             d["window"] = window.stop()
         expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")

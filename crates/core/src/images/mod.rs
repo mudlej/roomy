@@ -302,8 +302,10 @@ impl Curl {
 
     /// Saves a small file (up to 16 MB) at `dest`, replacing it only once all of it has arrived.
     pub fn save(&self, url: &str, dest: &Path) -> Result<()> {
+        // A name of its own, for when the same file is saved twice at once.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let mut partial = dest.as_os_str().to_owned();
-        partial.push(".partial");
+        partial.push(format!(".{}-{}.partial", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let partial = PathBuf::from(partial);
         let outcome = self
             .fetch_to(url, &partial)
@@ -572,6 +574,32 @@ mod tests {
     const UNREACHABLE: &str = "unreachable";
 
     const SHA: &str = "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4";
+
+    #[test]
+    fn a_file_can_be_saved_twice_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::TempDir::new("save-twice");
+        let curl = dir.join("curl");
+        let script = "#!/bin/sh\nfor arg; do url=\"$arg\"; done\n\
+                      while [ $# -gt 0 ]; do [ \"$1\" = --output ] && out=\"$2\"; shift; done\n\
+                      sleep \"${url##*/}\"; echo answer > \"$out\"; sleep 0.3\n";
+        std::fs::write(&curl, script).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (curl, dest) = (Curl { program: curl }, dir.join("saved"));
+        std::thread::scope(|scope| {
+            let saves = ["https://example.org/0", "https://example.org/0.2"].map(|url| {
+                scope.spawn({
+                    let (curl, dest) = (&curl, &dest);
+                    move || curl.save(url, dest)
+                })
+            });
+            for save in saves {
+                save.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "answer\n");
+        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 2);
+    }
 
     #[test]
     fn images_are_found_through_each_kind_of_source() {

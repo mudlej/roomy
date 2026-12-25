@@ -37,7 +37,8 @@ fn update() -> Result<Option<String>> {
         return Ok(None);
     }
     println!("Updating roomy {VERSION} to {}", release.version);
-    let downloaded = watch(&update::start(&env, &curl, &release, &file)?).map_err(|why| err!("{why}"))?;
-    update::install(&downloaded, &file)?;
+    let update = update::start(&env, &curl, &release, &file)?;
+    let downloaded = watch(&update.download).map_err(|why| err!("{why}"))?;
+    update.install(&downloaded)?;
     Ok(Some(release.version))
 }

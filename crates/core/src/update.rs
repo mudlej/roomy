@@ -8,10 +8,11 @@
 use crate::env::{Env, cache_dir};
 use crate::images::download::Download;
 use crate::images::{Curl, Fetch, Image, checksum_for};
+use crate::vm::try_lock;
 use crate::{Result, err};
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// This program's version.
@@ -72,8 +73,15 @@ fn release_in(json: &str) -> Result<Release> {
     Ok(Release { version: version.to_owned(), size })
 }
 
+/// An update under way. No other can start before this one is dropped.
+pub struct Update {
+    pub download: Download,
+    file: PathBuf,
+    _lock: File,
+}
+
 /// Starts downloading `release` next to `file`, the single file roomy runs from.
-pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Result<Download> {
+pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Result<Update> {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(err!("{} is not a file roomy can replace", file.display()));
     };
@@ -83,13 +91,16 @@ pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Re
     if !writable {
         return Err(err!("this roomy is in {}, which it may not write to", dir.display()));
     }
+    let lock = try_lock(&env.runtime_dir.join("roomy-update.lock"))?
+        .ok_or_else(|| err!("roomy is already being updated in another window or terminal"))?;
     let folder = format!("{DOWNLOADS}/v{}", release.version);
     // Hidden, and named after the version so that what is left of another release is never carried on.
     let hidden = format!(".{}-", name.to_string_lossy());
     let file_name = format!("{hidden}{}", release.version);
     for left in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = left.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&hidden) && name.trim_end_matches(".part") != file_name {
+        let version = name.strip_prefix(&hidden).map(|rest| rest.strip_suffix(".part").unwrap_or(rest));
+        if version.is_some_and(|version| version != release.version && numbers(version).is_some()) {
             let _ = fs::remove_file(left.path());
         }
     }
@@ -100,15 +111,17 @@ pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Re
         size: release.size,
         checksum: checksum_for(fetch, &format!("{folder}/SHA256SUMS"), FILE)?,
     };
-    Download::start(env, &image, dir)
+    Ok(Update { download: Download::start(env, &image, dir)?, file: file.to_owned(), _lock: lock })
 }
 
-/// Puts the downloaded and checked release in place of `file`.
-pub fn install(downloaded: &Path, file: &Path) -> Result<()> {
-    let mode = fs::metadata(file).map(|m| m.permissions().mode()).unwrap_or(0o755);
-    fs::set_permissions(downloaded, fs::Permissions::from_mode(mode | 0o100))
-        .and_then(|()| fs::rename(downloaded, file))
-        .map_err(|e| err!("cannot replace {}: {e}", file.display()))
+impl Update {
+    /// Puts the downloaded and checked release in place of the file roomy runs from.
+    pub fn install(&self, downloaded: &Path) -> Result<()> {
+        let mode = fs::metadata(&self.file).map(|m| m.permissions().mode()).unwrap_or(0o755);
+        fs::set_permissions(downloaded, fs::Permissions::from_mode(mode | 0o100))
+            .and_then(|()| fs::rename(downloaded, &self.file))
+            .map_err(|e| err!("cannot replace {}: {e}", self.file.display()))
+    }
 }
 
 #[cfg(test)]
@@ -185,16 +198,18 @@ mod tests {
         fs::write(&file, "old roomy").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
         fs::write(file.with_file_name(".roomy.AppImage-8.0.0.part"), "half of an older release").unwrap();
+        fs::write(file.with_file_name(".roomy.AppImage-backup"), "the user's own").unwrap();
         let release = Release { version: "9.0.0".into(), size: None };
 
-        let download = start(&env, &Curl::new(&env).unwrap(), &release, &file).unwrap();
-        let Progress::Done(downloaded) = finish(&download) else { panic!("{:?}", download.progress()) };
+        let update = start(&env, &Curl::new(&env).unwrap(), &release, &file).unwrap();
+        let Progress::Done(downloaded) = finish(&update.download) else { panic!("{:?}", update.download.progress()) };
         assert_eq!(fs::read_to_string(&file).unwrap(), "old roomy");
-        install(&downloaded, &file).unwrap();
+        update.install(&downloaded).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "new roomy");
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o750);
-        let left: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, ["roomy.AppImage"]);
+        let mut left: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".roomy.AppImage-backup", "roomy.AppImage"]);
     }
 
     #[test]
@@ -205,10 +220,26 @@ mod tests {
         fs::write(&file, "old roomy").unwrap();
         let release = Release { version: "9.0.0".into(), size: None };
 
-        let download = start(&env, &Curl::new(&env).unwrap(), &release, &file).unwrap();
-        let outcome = finish(&download);
+        let update = start(&env, &Curl::new(&env).unwrap(), &release, &file).unwrap();
+        let outcome = finish(&update.download);
         assert!(matches!(&outcome, Progress::Failed(why) if why.contains("checksum")), "{outcome:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "old roomy");
+    }
+
+    #[test]
+    fn only_one_update_runs_at_a_time() {
+        let dir = TempDir::new("update-twice");
+        let env = host(&dir, "new roomy", &format!("{}  {FILE}", sum_of(&dir, "new roomy")));
+        let file = dir.join("roomy.AppImage");
+        fs::write(&file, "old roomy").unwrap();
+        let release = Release { version: "9.0.0".into(), size: None };
+        let curl = Curl::new(&env).unwrap();
+
+        let first = start(&env, &curl, &release, &file).unwrap();
+        assert!(start(&env, &curl, &release, &file).is_err_and(|e| e.to_string().contains("already")));
+        finish(&first.download);
+        drop(first);
+        assert!(start(&env, &curl, &release, &file).is_ok());
     }
 
     #[test]

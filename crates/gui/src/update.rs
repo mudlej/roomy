@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// How often a window left open looks at whether a day has passed.
+const HOUR: Duration = Duration::from_secs(3600);
+
 enum Stage {
     Quiet,
     Offered(Release),
@@ -66,19 +69,33 @@ pub fn attach(
         let daily = action.state().and_then(|state| state.get::<bool>()) != Some(true);
         let chosen = Preferences { no_update_check: !daily, ..preferences::load(&this.context.library) };
         match preferences::save(&this.context.library, &chosen) {
-            Ok(()) => action.set_state(&daily.to_variant()),
+            Ok(()) => {
+                action.set_state(&daily.to_variant());
+                this.daily_check();
+            }
             Err(e) => this.tell(&e.to_string()),
         }
     }));
     window.add_action(&daily_check);
-    // A test run asks when it wants to, and not GitHub.
-    if daily && crate::lab::directory().is_none() {
-        updater.check(false);
-    }
+    updater.daily_check();
+    let weak = Rc::downgrade(&updater);
+    glib::timeout_add_local(HOUR, move || {
+        let Some(updater) = weak.upgrade() else { return glib::ControlFlow::Break };
+        updater.daily_check();
+        glib::ControlFlow::Continue
+    });
     Some(updater)
 }
 
 impl Updater {
+    /// Looks for a newer roomy unless that is switched off. Called more often than GitHub is asked.
+    fn daily_check(self: &Rc<Self>) {
+        // A test run asks when it wants to, and not GitHub.
+        if crate::lab::directory().is_none() && !preferences::load(&self.context.library).no_update_check {
+            self.check(false);
+        }
+    }
+
     /// Looks for a newer roomy. When nobody `asked`, an answer from within the last day is used
     /// again, and only a newer release is worth a word.
     fn check(self: &Rc<Self>, asked: bool) {
@@ -89,6 +106,10 @@ impl Updater {
             let found = gio::spawn_blocking(move || update::newest(&Curl::new(&env)?, good_for)).await;
             let (Some(this), Ok(found)) = (weak.upgrade(), found) else { return };
             if !matches!(*this.stage.borrow(), Stage::Quiet | Stage::Offered(_)) {
+                return;
+            }
+            // Said already, or said with why it could not be installed.
+            if !asked && matches!((&*this.stage.borrow(), &found), (Stage::Offered(old), Ok(new)) if old == new) {
                 return;
             }
             match found {
@@ -129,17 +150,17 @@ impl Updater {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let wanted = release.clone();
-            let download = gio::spawn_blocking(move || update::start(&env, &Curl::new(&env)?, &wanted, &file));
-            let outcome = match download.await {
-                Ok(Ok(download)) => loop {
+            let started = gio::spawn_blocking(move || update::start(&env, &Curl::new(&env)?, &wanted, &file));
+            let outcome = match started.await {
+                Ok(Ok(update)) => loop {
                     let Some(this) = weak.upgrade() else { return };
-                    match download.progress() {
+                    match update.download.progress() {
                         Progress::Fetching { done, total: Some(total) } if total > 0 => {
                             this.show(&format!("Downloading roomy {version}… {}%", done * 100 / total), None);
                         }
                         Progress::Fetching { .. } => {}
                         Progress::Checking => this.show(&format!("Checking roomy {version}…"), None),
-                        Progress::Done(path) => break update::install(&path, &this.file).map_err(|e| e.to_string()),
+                        Progress::Done(path) => break update.install(&path).map_err(|e| e.to_string()),
                         Progress::Failed(why) => break Err(why),
                         Progress::Stopped => break Err("the download was stopped".to_owned()),
                     }
