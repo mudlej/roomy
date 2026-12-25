@@ -14,7 +14,9 @@ roomy runs other Linux systems, FreeBSD and Windows 11 in a window on your Linux
 - A Windows 11 guest gets the security chip (TPM) and Secure Boot it asks for.
 - A FreeBSD guest goes without GPU acceleration, clipboard sharing, shared folders and screen resizing.
 
-<img src="https://github.com/user-attachments/assets/2ebf6fbf-7d4e-4c91-b812-930bae57ab1d" width="100%" alt="roomy's list of virtual machines, next to the window of a running Fedora guest">
+<img src="docs/screenshots/list-and-guest.png" width="100%" alt="roomy's list of virtual machines with their processor, memory and disk use, next to the window of a running Fedora KDE guest">
+
+<img src="docs/screenshots/details.png" width="100%" alt="The details of a running virtual machine: processor, memory and disk use, disk speed and running time">
 
 <table>
   <tr>

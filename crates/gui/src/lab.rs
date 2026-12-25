@@ -112,11 +112,11 @@ fn bright_area(screen: &crate::screen::Screen) -> Option<[f64; 4]> {
 
 /// Linux input codes for the characters test runs type.
 fn key_for(character: char) -> Option<u32> {
-    const ROWS: [(&str, u32); 4] = [("1234567890", 2), ("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)];
+    const ROWS: [(&str, u32); 4] =
+        [("1234567890-=", 2), ("qwertyuiop[]", 16), ("asdfghjkl;'`", 30), ("zxcvbnm,./", 44)];
     match character {
         ' ' => Some(57),
         '\n' => Some(28),
-        '-' => Some(12),
         _ => ROWS.iter().find_map(|(keys, first)| keys.find(character).map(|index| first + index as u32)),
     }
 }
