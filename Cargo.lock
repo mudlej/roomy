@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "roomy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "roomy-core",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "roomy-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "roomy-display"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gio",
  "glib",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "roomy-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "gtk4",
