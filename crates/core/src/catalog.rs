@@ -199,10 +199,12 @@ pub const LINUX: GuestSystem = GuestSystem {
 };
 pub const ARCH_LINUX: GuestSystem =
     linux!("archlinux", "Arch Linux", "sudo pacman -S --needed qemu-guest-agent spice-vdagent");
-pub const DEBIAN: GuestSystem = linux!("debian", "Debian", "sudo apt install qemu-guest-agent spice-vdagent");
-pub const FEDORA: GuestSystem = linux!("fedora", "Fedora", "sudo dnf install qemu-guest-agent spice-vdagent");
-pub const OPENSUSE: GuestSystem = linux!("opensuse", "openSUSE", "sudo zypper install qemu-guest-agent spice-vdagent");
-pub const UBUNTU: GuestSystem = linux!("ubuntu", "Ubuntu", "sudo apt install qemu-guest-agent spice-vdagent");
+pub const DEBIAN: GuestSystem = linux!("debian", "Debian", "sudo apt install qemu-guest-agent spice-vdagent fdisk");
+pub const FEDORA: GuestSystem =
+    linux!("fedora", "Fedora", "sudo dnf install qemu-guest-agent spice-vdagent util-linux");
+pub const OPENSUSE: GuestSystem =
+    linux!("opensuse", "openSUSE", "sudo zypper install qemu-guest-agent spice-vdagent util-linux");
+pub const UBUNTU: GuestSystem = linux!("ubuntu", "Ubuntu", "sudo apt install qemu-guest-agent spice-vdagent fdisk");
 
 pub const FREEBSD: GuestSystem = GuestSystem {
     id: "freebsd",

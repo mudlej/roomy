@@ -1,4 +1,7 @@
 set -e
+for tool in findmnt sfdisk partx udevadm; do
+    command -v "$tool" >/dev/null || { echo "roomy-grow-disk needs $tool, which is not installed" >&2; exit 1; }
+done
 mkdir -p /usr/local/bin
 cat > /usr/local/bin/roomy-grow-disk <<\EOF
 #!/bin/sh

@@ -562,6 +562,102 @@ def main_vm_checks(key, key_pub):
     collect_logs(folder, "engine-main")
 
 
+def qmp_connect(path, timeout=30):
+    """Opens QEMU's control socket at `path` and returns a function that runs one command."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            link = socket.socket(socket.AF_UNIX)
+            link.connect(path)
+            break
+        except OSError:
+            link.close()
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+    lines = link.makefile("rw")
+    lines.readline()
+
+    def run(command, **arguments):
+        lines.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+        lines.flush()
+        while True:
+            reply = json.loads(lines.readline())
+            if "return" in reply or "error" in reply:
+                return reply
+
+    run("qmp_capabilities")
+    return run
+
+
+def older_saved_state_checks(key, key_pub):
+    """A state saved before every VM got its memory-reporting device must still load."""
+    folder, port, _ = create_vm("engine-older", key_pub)
+    guest = Guest(folder, port, key)
+    with step("older:saved-state-loads") as d:
+        d["start"] = roomy("vm", "start", folder)
+        guest.wait_ssh()
+        # QEMU exactly as roomy starts it, less the new device: what an older roomy ran.
+        command = None
+        for entry in Path("/proc").glob("[0-9]*/cmdline"):
+            with contextlib.suppress(OSError):
+                words = entry.read_bytes().split(b"\0")[:-1]
+                if b"guest=engine-older" in words and b"-qmp" in words:
+                    command = [word.decode() for word in words]
+        expect(d, command, "the VM's QEMU was not found")
+        roomy("vm", "force-off", folder)
+        guest.wait_status("off")
+        if not command:
+            return
+        at = next((i for i, word in enumerate(command) if word.startswith("virtio-balloon-pci")), None)
+        expect(d, at is not None, "roomy started QEMU without the memory-reporting device")
+        if at is None:
+            return
+        old = command[: at - 1] + command[at + 1 :]
+        control = old[old.index("-qmp") + 1].split(",")[0].removeprefix("unix:")
+        os.makedirs(os.path.dirname(control), mode=0o700, exist_ok=True)
+        state = Path(folder) / "state" / "suspend.state"
+        state.parent.mkdir(exist_ok=True)
+        with open(OUT / "older-qemu.log", "w") as output:
+            qemu = subprocess.Popen(old, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+        try:
+            run = qmp_connect(control)
+            run("cont")
+            guest.wait_ssh()
+            d["boot_id_before"] = guest.boot_id()
+            run("stop")
+            # The same way roomy saves a state.
+            run("migrate-set-capabilities", capabilities=[{"capability": "mapped-ram", "state": True},
+                                                          {"capability": "multifd", "state": True}])
+            run("migrate-set-parameters", **{"multifd-channels": 4, "max-bandwidth": 1 << 40})
+            d["save"] = run("migrate", uri=f"file:{state}")
+            saved = None
+            for _ in range(240):
+                saved = run("query-migrate").get("return", {}).get("status")
+                if saved in ("completed", "failed"):
+                    break
+                time.sleep(0.5)
+            d["saved"] = saved
+            run("quit")
+            qemu.wait(timeout=30)
+        finally:
+            if qemu.poll() is None:
+                qemu.kill()
+        expect(d, d.get("saved") == "completed", "the state could not be saved without the device")
+        shutil.copy(Path(folder) / "roomy.toml", state.with_name("suspend.toml"))
+        d["status"] = guest.status()
+        expect(d, d["status"] == "suspended", "roomy does not take the VM for suspended")
+        d["continue"] = roomy("vm", "start", folder)
+        expect(d, d["continue"]["rc"] == 0, "the older state did not load")
+        if d["continue"]["rc"] == 0:
+            guest.wait_ssh(timeout=60)
+            d["boot_id_after"] = guest.boot_id()
+            expect(d, d["boot_id_after"] == d["boot_id_before"], "the guest did not carry on where it was saved")
+            d["usage"] = usage_sample(folder)
+        roomy("vm", "force-off", folder)
+        collect_logs(folder, "older")
+
+
 def gpu_vm_checks(key, key_pub):
     with step("gpu:create-and-start") as d:
         folder, port, created = create_vm("engine-gpu", key_pub, ["--gpu"])
@@ -603,6 +699,7 @@ def main():
                 d["work_filesystem"] = sh(["df", "-hT", str(WORK)])["out"]
             if REPORT["steps"][-1]["ok"]:
                 main_vm_checks(key, key_pub)
+                older_saved_state_checks(key, key_pub)
                 gpu_vm_checks(key, key_pub)
     except KeyboardInterrupt:
         log("interrupted")
