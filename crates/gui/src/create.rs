@@ -57,7 +57,7 @@ pub fn show(
     create.set_sensitive(false);
 
     let name = adw::EntryRow::builder().title("Name").build();
-    let system = SystemRow::new(catalog::LINUX);
+    let system = SystemRow::new(catalog::LINUX, |_| true);
 
     let image_path: Rc<RefCell<Option<PathBuf>>> = Rc::default();
     let image = crate::plain_row("Installation image", "None: start without one");
@@ -93,10 +93,10 @@ pub fn show(
     general.add(&image);
     general.add(&location);
 
-    let cpus = Amount::new("Processors", 1.0, f64::from(host_cpus), 1.0, 0);
+    let cpus = Rc::new(Amount::new("Processors", 1.0, f64::from(host_cpus), 1.0, 0));
     cpus.set_value(f64::from((host_cpus / 2).clamp(1, 4)));
     cpus.set_note(&format!("This computer has {host_cpus}"));
-    let memory = Amount::new("Memory (GB)", 1.0, host_memory_gb as f64, 0.5, 1);
+    let memory = Rc::new(Amount::new("Memory (GB)", 1.0, host_memory_gb as f64, 0.5, 1));
     memory.set_value((host_memory_gb / 2).clamp(1, 4) as f64);
     memory.set_note(&format!("This computer has {host_memory_gb} GB"));
     let disk = Rc::new(Amount::new("Disk (GB)", 8.0, 4096.0, 1.0, 0));
@@ -142,10 +142,21 @@ pub fn show(
     advanced_group.add(&advanced);
 
     system.on_choice({
-        let (switches, shared) = (switches.clone(), shared.clone());
+        let (switches, shared) = (Rc::downgrade(&switches), Rc::downgrade(&shared));
+        let (cpus, memory, disk) = (Rc::downgrade(&cpus), Rc::downgrade(&memory), Rc::downgrade(&disk));
         move |system| {
+            let (Some(switches), Some(shared), Some(cpus), Some(memory), Some(disk)) =
+                (switches.upgrade(), shared.upgrade(), cpus.upgrade(), memory.upgrade(), disk.upgrade())
+            else {
+                return;
+            };
             switches.fit(&system, |_| false);
             shared.fit(&system, |_| false);
+            if let Some(smallest) = system.smallest {
+                cpus.at_least(f64::from(smallest.cpus));
+                memory.at_least(smallest.memory_gb as f64);
+                disk.at_least(smallest.disk_gb as f64);
+            }
         }
     });
 
@@ -210,7 +221,7 @@ pub fn show(
             chooser.open(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
                 if let Some(path) = chosen.ok().and_then(|file| file.path()) {
                     existing.set_subtitle(&format!(
-                        "A copy of {}. The original is not changed; a copy larger than the disk size above keeps its size.",
+                        "A copy of {}. The original is not changed. A copy larger than the disk size above keeps its size.",
                         path.display()
                     ));
                     existing_path.replace(Some(path));
@@ -229,31 +240,19 @@ pub fn show(
     });
 
     let created = Rc::new(created);
-    create.connect_clicked({
-        let (context, dialog) = (context.clone(), dialog.clone());
-        move |create| {
-            let new = NewVm {
-                name: name.text().trim().to_owned(),
-                os: system.chosen().id.to_owned(),
-                cpus: cpus.value() as u32,
-                memory_mb: (memory.value() * 1024.0).round() as u64,
-                disk_gb: disk.value() as u64,
-                install_image: image_path.borrow().clone(),
-                existing_disk: existing_path.borrow().clone(),
-                features: switches.get(),
-                shared_folders: shared.get(),
-                port_forwards: forwards.get(),
-            };
+    let make = Rc::new({
+        let (context, dialog, location_path) = (context.clone(), dialog.clone(), location_path.clone());
+        move |create: &gtk::Button, new: NewVm| {
             let parent = location_path.borrow().clone();
             let (env, library_file) = (context.env.clone(), context.library.clone());
-            // Creating the disk can take a moment; keep the window responsive and the button from being pressed twice.
+            // Creating the disk can take a moment. Keep the window responsive and the button from being pressed twice.
             create.set_sensitive(false);
             let (create, dialog, complain, created) =
                 (create.clone(), dialog.clone(), complain.clone(), created.clone());
             glib::spawn_future_local(async move {
                 let outcome = gio::spawn_blocking(move || {
                     let folder = vm::create(&env, &parent, new).map_err(|e| e.to_string())?;
-                    // The VM exists either way; say so if it could not be listed.
+                    // The VM exists either way. Say so if it could not be listed.
                     let listed = library::add(&library_file, folder.dir()).map_err(|e| e.to_string());
                     Ok::<_, String>((folder, listed))
                 })
@@ -275,6 +274,46 @@ pub fn show(
                     Err(_) => create.set_sensitive(true),
                 }
             });
+        }
+    });
+    create.connect_clicked({
+        let dialog = dialog.clone();
+        move |create| {
+            let new = NewVm {
+                name: name.text().trim().to_owned(),
+                os: system.chosen().id.to_owned(),
+                cpus: cpus.value() as u32,
+                memory_mb: (memory.value() * 1024.0).round() as u64,
+                disk_gb: disk.value() as u64,
+                install_image: image_path.borrow().clone(),
+                existing_disk: existing_path.borrow().clone(),
+                features: switches.get(),
+                shared_folders: shared.get(),
+                port_forwards: forwards.get(),
+            };
+            let system = system.chosen();
+            let too_small = system.smallest.is_some_and(|least| {
+                new.cpus < least.cpus
+                    || new.memory_mb < least.memory_gb * 1024
+                    || (new.existing_disk.is_none() && new.disk_gb < least.disk_gb)
+            });
+            match system.needs() {
+                Some(needs) if too_small => {
+                    let (make, create, new) = (make.clone(), create.clone(), RefCell::new(Some(new)));
+                    crate::confirm(
+                        &dialog,
+                        &format!("Smaller Than {} Needs", system.label),
+                        &format!("{needs} Its installation may refuse to go on."),
+                        "Create Anyway",
+                        move || {
+                            if let Some(new) = new.take() {
+                                make(&create, new);
+                            }
+                        },
+                    );
+                }
+                _ => make(create, new),
+            }
         }
     });
     dialog.present(Some(parent));

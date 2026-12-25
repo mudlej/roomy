@@ -2,37 +2,83 @@
 //! feature works, with commands ready to copy.
 
 use adw::prelude::*;
-use roomy_core::catalog::{self, Feature};
+use roomy_core::catalog::{self, Feature, Install};
 use roomy_core::vm::Config;
 
-/// A row showing a command with a button that copies it.
-fn command_row(title: &str, command: &str) -> adw::ActionRow {
-    let row = crate::plain_row(title, command);
-    row.set_subtitle_selectable(true);
-    row.add_css_class("property");
+fn copy_button(command: &str) -> gtk::Button {
     let copy =
         gtk::Button::builder().icon_name("edit-copy-symbolic").valign(gtk::Align::Center).tooltip_text("Copy").build();
     copy.add_css_class("flat");
     let command = command.to_owned();
     copy.connect_clicked(move |button| button.clipboard().set_text(&command));
-    row.add_suffix(&copy);
-    row
+    copy
+}
+
+/// A row showing a command with a button that copies it. A script of many lines gets a box to read it in.
+fn command_row(title: &str, command: &str) -> adw::PreferencesRow {
+    if !command.contains('\n') {
+        let row = crate::plain_row(title, command);
+        row.set_subtitle_selectable(true);
+        row.add_css_class("property");
+        row.add_suffix(&copy_button(command));
+        return row.upcast();
+    }
+    let view = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(8)
+        .right_margin(8)
+        .build();
+    view.buffer().set_text(command);
+    let script = gtk::ScrolledWindow::builder().child(&view).has_frame(true).height_request(140).build();
+    let name = gtk::Label::builder().label(title).xalign(0.0).hexpand(true).wrap(true).build();
+    name.add_css_class("dim-label");
+    name.add_css_class("caption");
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    heading.append(&name);
+    heading.append(&copy_button(command));
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    content.append(&heading);
+    content.append(&script);
+    adw::PreferencesRow::builder().title(title).activatable(false).child(&content).build()
 }
 
 pub fn show(parent: &impl IsA<gtk::Widget>, config: &Config, guest_agent: Option<bool>) {
     let page = adw::PreferencesPage::new();
 
+    const WITHOUT: &str = "Without the helpers the virtual machine still works. These features do not.";
+    let system = config.system();
+    let how = match system.install_helpers {
+        Some(Install::Download(_)) => {
+            "Open this address in a browser inside the virtual machine, run the program it downloads, and restart \
+             the guest."
+        }
+        _ => "Run this in a terminal inside the virtual machine.",
+    };
     let helpers = adw::PreferencesGroup::builder()
         .title("Helpers inside the guest")
-        .description("Run this in a terminal inside the virtual machine. Without the helpers the virtual machine still works; these features do not.")
+        .description(format!("{how} {WITHOUT}"))
         .build();
-    let system = config.system();
     match system.install_helpers {
-        Some(command) => helpers.add(&command_row(&format!("Install on {}", system.label), command)),
-        None => helpers.add(&crate::plain_row("Install", &catalog::generic_install_advice())),
+        Some(Install::Command(command)) => helpers.add(&command_row(&format!("Install on {}", system.label), command)),
+        Some(Install::Download(address)) => helpers.add(&command_row("Download", address)),
+        None => {
+            helpers.add(&crate::plain_row("Install", &catalog::generic_install_advice()));
+            helpers.add(&command_row("Let the disk grow by itself", catalog::INSTALL_DISK_GROWER));
+        }
     }
-    for (package, purpose) in system.helpers() {
-        helpers.add(&crate::plain_row(package, purpose));
+    for (helper, purpose) in system.helpers {
+        helpers.add(&crate::plain_row(helper, purpose));
     }
     let status = match guest_agent {
         Some(true) => "Detected: the guest's agent is answering",

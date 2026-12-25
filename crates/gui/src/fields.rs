@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-/// This computer's processors, and its memory in whole GBs; at least one of each.
+/// This computer's processors, and its memory in whole GBs. At least one of each.
 pub fn host_size(env: &Env) -> (u32, u64) {
     let cpus = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
     let memory_gb = (host::memory_mb(env).unwrap_or(8192) / 1024).max(1);
@@ -57,43 +57,68 @@ impl Form {
     }
 }
 
-/// The row that chooses the guest system. It also says what the chosen one cannot do.
+/// The row that chooses the guest system. It also says what the chosen one needs and cannot do.
 #[derive(Clone)]
 pub struct SystemRow {
     pub row: adw::ComboRow,
+    offered: Rc<Vec<GuestSystem>>,
 }
 
 impl SystemRow {
-    pub fn new(chosen: GuestSystem) -> SystemRow {
-        let row = adw::ComboRow::builder().title("Guest system").subtitle_lines(3).build();
+    pub fn new(chosen: GuestSystem, offered: impl Fn(&GuestSystem) -> bool) -> SystemRow {
+        let offered: Vec<GuestSystem> = catalog::SYSTEMS.into_iter().filter(offered).collect();
+        let row = adw::ComboRow::builder().title("Guest system").subtitle_lines(4).build();
         row.set_use_markup(false);
-        row.set_model(Some(&gtk::StringList::new(&catalog::SYSTEMS.map(|system| system.label))));
-        let this = SystemRow { row };
+        let labels: Vec<&str> = offered.iter().map(|system| system.label).collect();
+        row.set_model(Some(&gtk::StringList::new(&labels)));
+        show_chosen_name_in_full(&row);
+        let this = SystemRow { row, offered: Rc::new(offered) };
         this.choose(chosen);
         this
     }
 
     pub fn chosen(&self) -> GuestSystem {
-        catalog::SYSTEMS.get(self.row.selected() as usize).copied().unwrap_or(catalog::LINUX)
+        self.offered.get(self.row.selected() as usize).copied().unwrap_or(catalog::LINUX)
     }
 
     pub fn choose(&self, system: GuestSystem) {
-        if let Some(index) = catalog::SYSTEMS.iter().position(|each| *each == system) {
+        if let Some(index) = self.offered.iter().position(|each| *each == system) {
             self.row.set_selected(index as u32);
         }
     }
 
     /// Calls `fit` with the chosen system, now and whenever another is chosen.
     pub fn on_choice(&self, fit: impl Fn(GuestSystem) + 'static) {
-        let this = self.clone();
-        let chose = move || {
-            let system = this.chosen();
-            this.row.set_subtitle(&system.limits().unwrap_or_default());
+        let offered = self.offered.clone();
+        let choose = move |row: &adw::ComboRow| {
+            let system = offered.get(row.selected() as usize).copied().unwrap_or(catalog::LINUX);
+            let notes: Vec<String> = [system.needs(), system.limits()].into_iter().flatten().collect();
+            row.set_subtitle(&notes.join(" "));
             fit(system);
         };
-        chose();
-        self.row.connect_selected_notify(move |_| chose());
+        choose(&self.row);
+        self.row.connect_selected_notify(move |row| choose(row));
     }
+}
+
+/// The stock chooser cuts the chosen name down to "Wi…" beside a long subtitle.
+fn show_chosen_name_in_full(row: &adw::ComboRow) {
+    let chosen = gtk::SignalListItemFactory::new();
+    chosen.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&gtk::Label::new(None)));
+        }
+    });
+    chosen.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let name = item.item().and_downcast::<gtk::StringObject>().map(|name| name.string());
+        if let (Some(label), Some(name)) = (item.child().and_downcast::<gtk::Label>(), name) {
+            label.set_label(&name);
+        }
+    });
+    let stock = row.factory();
+    row.set_list_factory(stock.as_ref());
+    row.set_factory(Some(&chosen));
 }
 
 /// A switch for each of a VM's features.
@@ -158,7 +183,7 @@ impl Amount {
     pub fn new(title: &str, min: f64, max: f64, step: f64, digits: u32) -> Amount {
         let max = max.max(min);
         let adjustment = gtk::Adjustment::new(min, min, max, step, step, 0.0);
-        // A slider stops anywhere along its length; the values on offer are steps apart.
+        // A slider stops anywhere along its length. The values on offer are steps apart.
         adjustment.connect_value_changed(move |adjustment| {
             let value = adjustment.value();
             let stepped = ((value / step).round() * step).clamp(adjustment.lower(), adjustment.upper());
@@ -207,6 +232,12 @@ impl Amount {
 
     pub fn set_value(&self, value: f64) {
         self.adjustment.set_value(value);
+    }
+
+    pub fn at_least(&self, least: f64) {
+        if self.value() < least {
+            self.set_value(least);
+        }
     }
 
     /// Changes how much there is to pick from. A value beyond it comes down to it.

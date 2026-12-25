@@ -42,7 +42,7 @@ pub fn show(context: &Rc<Context>, parent: &impl IsA<gtk::Widget>, folder: &Fold
     let (context, parent, folder) = (context.clone(), parent.clone().upcast::<gtk::Widget>(), folder.clone());
     let done = Rc::new(done);
     glib::spawn_future_local(async move {
-        // Reading the disk's size runs a program; keep that off the window's thread.
+        // Reading the disk's size runs a program. Keep that off the window's thread.
         let loaded = gio::spawn_blocking(move || {
             let config = for_load.load().map_err(|e| e.to_string())?;
             let disk = settings::disk_gb(&env, &for_load, &config).map_err(|e| e.to_string())?;
@@ -82,16 +82,22 @@ fn build(
     };
 
     let name = adw::EntryRow::builder().title("Name").text(config.name.as_str()).build();
-    let system = SystemRow::new(config.system());
+    let built_for_windows = config.system().is_windows();
+    let system = SystemRow::new(config.system(), |system| system.is_windows() == built_for_windows);
     let switches = Rc::new(FeatureSwitches::new(&config.features));
+    let thumbnail = adw::SwitchRow::builder()
+        .title("Picture in the list")
+        .subtitle(
+            "Keep a small picture of the guest's screen for the list of virtual machines. Off shows the system's logo.",
+        )
+        .active(config.thumbnail)
+        .build();
     // A disk only grows, and by no more than there is room for where it is kept.
     let disk =
         Amount::new("Disk (GB)", disk_gb as f64, free_gb.map_or(16384.0, |free| (disk_gb + free) as f64), 1.0, 0);
     disk.set_value(disk_gb as f64);
     let room = free_gb.map(|free| format!(" {free} GB are free where it is kept.")).unwrap_or_default();
-    disk.set_note(&format!(
-        "Can only grow.{room} Afterwards the guest has to grow its own partition to use the space."
-    ));
+    disk.set_note(&format!("Can only grow.{room} {}", config.system().after_growing_disk()));
     disk.set_sensitive(state != State::Suspended);
     let immediate = adw::PreferencesGroup::builder().title("Takes effect immediately").build();
     for row in [
@@ -100,6 +106,7 @@ fn build(
         switches.network.upcast_ref(),
         switches.clipboard.upcast_ref(),
         switches.microphone.upcast_ref(),
+        thumbnail.upcast_ref(),
         disk.row.upcast_ref(),
     ] {
         immediate.add(row);
@@ -123,8 +130,9 @@ fn build(
     let shared =
         Rc::new(SharedFolders::new(config.shared_folders.clone(), &format!("{later} {SHARED_FOLDERS_IN_THE_GUEST}")));
     system.on_choice({
-        let (switches, shared, saved) = (switches.clone(), shared.clone(), config.clone());
+        let (switches, shared, saved) = (Rc::downgrade(&switches), Rc::downgrade(&shared), config.clone());
         move |system| {
+            let (Some(switches), Some(shared)) = (switches.upgrade(), shared.upgrade()) else { return };
             let kept = |feature| system == saved.system() && saved.asks_for(feature);
             switches.fit(&system, kept);
             shared.fit(&system, kept);
@@ -163,6 +171,7 @@ fn build(
                 network: Some(features.network),
                 clipboard: Some(features.clipboard),
                 microphone: Some(features.microphone),
+                thumbnail: Some(thumbnail.is_active()),
                 shared_folders: Some(shared.get()),
                 port_forwards: Some(forwards.get()),
                 disk_gb: Some(disk.value() as u64),

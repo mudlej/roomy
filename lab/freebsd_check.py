@@ -7,12 +7,12 @@ own ready-made disk image in roomy's window, types at its console, installs the 
 the very command the window shows, and checks the clock after Pause and Suspend, sound, the
 pointer and shutting down. It also pictures the parts of the window that differ for a FreeBSD
 guest: the download window's BSD list, the "New Virtual Machine" dialog, Settings and Guest Setup.
-A window will appear on your screen; leave it alone while this runs.
+A window will appear on your screen. Leave it alone while this runs.
 
 The first run downloads FreeBSD's disk image (about 650 MB) into work/lab/cache.
 Everything is written to work/lab/results/freebsd-<timestamp>/ (also work/lab/results/latest-freebsd).
 
-Usage: just lab-freebsd        (about 10 minutes; the guest's first boot takes most of them)
+Usage: just lab-freebsd        (about 10 minutes. The guest's first boot takes most of them)
 """
 import contextlib
 import hashlib
@@ -25,6 +25,7 @@ import engine_check as ec
 import gui_check as gc
 
 log, sh, roomy, step, expect = ec.log, ec.sh, ec.roomy, ec.step, ec.expect
+last_step_ok, in_view = ec.last_step_ok, ec.in_view
 
 RELEASES = "https://download.freebsd.org/releases/VM-IMAGES"
 # The checks need root, which FreeBSD's SSH service refuses until told otherwise.
@@ -34,18 +35,6 @@ FIRST_BOOT = """runcmd:
   - echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config
   - service sshd restart
 """
-
-
-def ok_so_far():
-    return ec.REPORT["steps"][-1]["ok"]
-
-
-def in_view(window, d):
-    """Whether the desktop lets the VM's window draw; nothing that needs its picture can be checked otherwise."""
-    hidden = bool(window.vm().get("window_suspended"))
-    expect(d, not hidden, "roomy's window was covered, minimised or on another desktop, so it drew nothing: "
-                          "run again and keep the window in view")
-    return not hidden
 
 
 def disk_image(d):
@@ -76,10 +65,10 @@ def disk_image(d):
             digest.update(block)
     if digest.hexdigest() != wanted.group(1):
         packed.unlink()
-        raise RuntimeError("the downloaded disk image does not match FreeBSD's checksum; it was removed")
+        raise RuntimeError("the downloaded disk image does not match FreeBSD's checksum. It was removed")
     # Under another name first, so that an image by its own name is always a whole one.
     partial = image.parent / f"{name}.unpacking"
-    unpacked = sh(f"xz -dc '{packed}' > '{partial}'", timeout=900)
+    unpacked = sh(["sh", "-c", 'xz -dc "$1" > "$2"', "sh", str(packed), str(partial)], timeout=900)
     if unpacked["rc"] != 0:
         partial.unlink(missing_ok=True)
         raise RuntimeError(f"the disk image could not be unpacked: {unpacked}")
@@ -102,7 +91,7 @@ def create_dialog():
         finally:
             d["window"] = window.stop()
         expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")
-        expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings; see create-window.log")
+        expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings. See create-window.log")
 
 
 def guest_checks(image, key, key_pub):
@@ -115,7 +104,7 @@ def guest_checks(image, key, key_pub):
         d["gpu_refused"] = refused["err"]
         expect(d, refused["rc"] != 0 and "FreeBSD guest cannot use GPU acceleration" in refused["err"],
                "GPU acceleration was not refused for a FreeBSD guest")
-    if not ok_so_far():
+    if not last_step_ok():
         return
     guest = ec.Guest(folder, port, key, user="root")
     window = gc.Window("freebsd", vm=folder, seconds=1800)
@@ -142,7 +131,7 @@ def guest_checks(image, key, key_pub):
             expect(d, d["status_cli"] == "running", "the VM is not running")
             expect(d, not d["vm"].get("problems"), "the window reported display problems")
         if guest.ssh("true", timeout=10)["rc"] != 0:
-            log("the guest cannot be reached; skipping the checks that need it")
+            log("the guest cannot be reached. Skipping the checks that need it")
             window.shot("guest-not-reached")
             return
 
@@ -156,7 +145,7 @@ def guest_checks(image, key, key_pub):
             d["file"] = guest.g("ls -l /root/roomylab")
             in_view(window, d)
             expect(d, "No such file" not in d["file"] and "roomylab" in d["file"],
-                   "text typed in the window did not arrive at the guest's console; see 2-typed-vm.png")
+                   "text typed in the window did not arrive at the guest's console. See 2-typed-vm.png")
 
         with step("freebsd:screen-size") as d:
             vm = window.vm()
@@ -189,18 +178,21 @@ def guest_checks(image, key, key_pub):
             d["lag_after_s"] = ec.clock_lag(guest)
             expect(d, d["window_saw_paused_after_s"] is not None, "the window did not show the VM as paused")
             expect(d, d["lag_after_s"] is not None and abs(d["lag_after_s"]) < 3,
-                   f"the guest's clock is {d['lag_after_s']} s behind after a 20 s pause; the agent should have set it")
+                   f"the guest's clock is {d['lag_after_s']} s behind after a 20 s pause. The agent should have set it")
 
         with step("freebsd:suspend-and-continue") as d:
             # Lives in memory only: it is still there if the guest carried on, and gone if it started afresh.
             d["marker"] = guest.g("mkdir -p /tmp/lab && mount -t tmpfs tmpfs /tmp/lab && touch /tmp/lab/alive && ls /tmp/lab")
-            frames_before = window.vm().get("frames_drawn", 0)
             d["suspend"] = roomy("vm", "suspend", folder, timeout=600)
             d["window_saw_suspended_after_s"] = window.wait("suspended", lambda v: v.get("state") == "suspended", timeout=60)
+            frames_before = window.vm().get("frames_drawn", 0) if d["window_saw_suspended_after_s"] is not None else None
             time.sleep(15)
             d["start"] = roomy("vm", "start", folder)
             d["window_saw_running_after_s"] = window.wait("running", lambda v: v.get("state") == "running", timeout=60)
-            d["new_picture_after_s"] = window.wait("a new picture", lambda v: v.get("frames_drawn", 0) > frames_before, timeout=30)
+            if frames_before is not None:
+                d["new_picture_after_s"] = window.wait("a new picture", lambda v: v.get("frames_drawn", 0) > frames_before, timeout=30)
+            else:
+                d["new_picture_after_s"] = None
             with contextlib.suppress(TimeoutError):
                 d["ssh_after_s"] = guest.wait_ssh(timeout=90)
             d["marker_after"] = guest.g("ls /tmp/lab")
@@ -224,6 +216,7 @@ def guest_checks(image, key, key_pub):
             d["sound_before"], d["sound_after"] = before, after
             expect(d, "pcm" in d["cards"], "FreeBSD found no sound card in the VM")
             expect(d, before is not None, "the window has no sound support (is libpulse installed in the box?)")
+            expect(d, after is not None, "the window stopped reporting sound during the check")
             if before and after:
                 expect(d, after["received"] > before["received"], "no sound arrived from the guest")
 
@@ -232,7 +225,7 @@ def guest_checks(image, key, key_pub):
             d["input_devices"] = guest.g("sysctl kern.evdev.input 2>&1 | grep -E 'name|phys' | cut -c1-120")
             number = re.search(r"kern\.evdev\.input\.(\d+)\.name: .*Tablet", d["input_devices"])
             d["absolute"] = gc.shows(window).get("pointer_absolute")
-            expect(d, bool(number), "FreeBSD shows no pointer device for roomy's tablet; a desktop in it would have no usable pointer")
+            expect(d, bool(number), "FreeBSD shows no pointer device for roomy's tablet. A desktop in it would have no usable pointer")
             if number and in_view(window, d):
                 device = f"/dev/input/event{number.group(1)}"
                 guest.ssh(f"nohup timeout 7 stdbuf -oL evtest {device} > /tmp/pointer.txt 2>&1 < /dev/null &", timeout=10)
@@ -259,35 +252,35 @@ def guest_checks(image, key, key_pub):
         with step("freebsd:window-exit") as d:
             d["window"] = window.stop()
             expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")
-            expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings; see freebsd-window.log")
+            expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings. See freebsd-window.log")
         roomy("vm", "force-off", folder, timeout=20)
 
 
 def main():
     ec.start_run("freebsd")
+    status = 1
     try:
-        if os.environ.get("ROOMY_LAB_SKIP_BUILD") != "1" and not gc.build():  # set for dry runs of this script itself
-            return
-        with step("doctor") as d:
-            r = roomy("doctor", "--report-file", ec.OUT / "doctor.txt")
-            d["rc"] = r["rc"]
-            expect(d, r["rc"] == 0, "roomy doctor reports problems; see doctor.txt (just lab-gui quick sets the box up)")
-        if not ok_so_far():
-            return
-        gc.download_window("freebsd")
-        create_dialog()
-        with step("prepare") as d:
-            image = disk_image(d)
-            key, key_pub = ec.new_key(ec.WORK)
-        if ok_so_far():
-            guest_checks(image, key, key_pub)
+        if os.environ.get("ROOMY_LAB_SKIP_BUILD") == "1" or gc.build():  # set for dry runs of this script itself
+            with step("doctor") as d:
+                r = roomy("doctor", "--report-file", ec.OUT / "doctor.txt")
+                d["rc"] = r["rc"]
+                expect(d, r["rc"] == 0, "roomy doctor reports problems. See doctor.txt (just lab-gui quick sets the box up)")
+            if last_step_ok():
+                gc.download_window("freebsd")
+                create_dialog()
+                with step("prepare") as d:
+                    image = disk_image(d)
+                    key, key_pub = ec.new_key(ec.WORK)
+                if last_step_ok():
+                    guest_checks(image, key, key_pub)
     except KeyboardInterrupt:
         log("interrupted")
         ec.REPORT["interrupted"] = True
     finally:
         pictures = sorted(str(p.relative_to(ec.OUT)) for p in ec.OUT.glob("*/*.png"))
-        ec.finish_run(f"roomy FreeBSD guest check {ec.TS}", stop=lambda: sh(["pkill", "-f", str(gc.GUI)]),
-                      extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
+        status = ec.finish_run(f"roomy FreeBSD guest check {ec.TS}", stop=gc.stop_windows,
+                               extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
+    return status
 
 
 if __name__ == "__main__":

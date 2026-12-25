@@ -12,9 +12,10 @@ pub mod sources;
 
 pub use distros::DISTROS;
 
-use crate::catalog::{Family, GuestSystem};
+use crate::catalog::{Family, GuestSystem, LINUX};
 use crate::env::Env;
 use crate::process;
+use crate::vm::Config;
 use crate::{Result, err};
 use sources::{checksum_list, file_name_of, folder_of, newest, newest_folders, newest_link, version_in};
 use std::collections::HashMap;
@@ -183,6 +184,23 @@ pub struct Image {
 /// The distribution with this id.
 pub fn distro(id: &str) -> Option<&'static Distro> {
     DISTROS.iter().find(|distro| distro.id == id)
+}
+
+/// The id whose logo stands for a VM: the distribution its installation image is named after, when
+/// that agrees with the guest system the VM is marked as, else that system itself.
+pub fn logo_id(config: &Config) -> &str {
+    let image = config.install_image.as_deref().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+    let name: String = image.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
+    let named_after = DISTROS.iter().find(|distro| {
+        // Images are named "Rocky-10…", "kali-linux-…", "neon-user-…".
+        let short = distro.id.trim_start_matches("kde").trim_end_matches("linux");
+        name.contains(distro.id) || name.starts_with(short)
+    });
+    let agrees = |distro: &&Distro| {
+        config.os == LINUX.id && distro.family() == LINUX.family
+            || distro.editions.iter().any(|edition| edition.guest.id == config.os)
+    };
+    named_after.filter(agrees).map_or(&config.os, |distro| distro.id)
 }
 
 /// Where the pictures of each distribution's desktop are published, as `<id>.jpg`. They are
@@ -678,5 +696,34 @@ mod tests {
         }
         assert_eq!(distro("fedora").map(Distro::family), Some(Family::Linux));
         assert_eq!(distro("freebsd").map(Distro::family), Some(Family::Bsd));
+        assert_eq!(distro("windows").map(Distro::family), Some(Family::Windows));
+    }
+
+    #[test]
+    fn the_logo_is_that_of_the_distribution_the_image_is_named_after() {
+        let logo = |os: &str, image: Option<&str>| {
+            let mut config = crate::vm::example_config();
+            config.os = os.to_owned();
+            config.install_image = image.map(|name| PathBuf::from("/home/me/fedora/").join(name));
+            logo_id(&config).to_owned()
+        };
+        for (os, image, wanted) in [
+            ("ubuntu", "linuxmint-22.3-cinnamon-64bit.iso", "linuxmint"),
+            ("ubuntu", "kubuntu-26.04-desktop-amd64.iso", "ubuntu"),
+            ("ubuntu", "neon-user-20261120-0744.iso", "kdeneon"),
+            ("ubuntu", "pop-os_24.04_amd64_generic_12.iso", "popos"),
+            ("debian", "MX-25_Xfce_x64.iso", "mxlinux"),
+            ("fedora", "Rocky-10-latest-x86_64-dvd.iso", "rockylinux"),
+            ("archlinux", "cachyos-desktop-linux-261101.iso", "cachyos"),
+            ("linux", "void-live-x86_64-20261002-xfce.iso", "voidlinux"),
+            ("windows", "Win11_25H2_English_x64.iso", "windows"),
+            // Marked by the user as something else than the image holds.
+            ("fedora", "linuxmint-22.3-cinnamon-64bit.iso", "fedora"),
+            ("linux", "FreeBSD-15.0-RELEASE-amd64-disc1.iso", "linux"),
+            ("ubuntu", "my own.iso", "ubuntu"),
+        ] {
+            assert_eq!(logo(os, Some(image)), wanted, "{image}");
+        }
+        assert_eq!(logo("debian", None), "debian");
     }
 }

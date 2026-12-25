@@ -6,7 +6,13 @@
 [![Latest release](https://img.shields.io/github/v/release/mudlej/roomy)](https://github.com/mudlej/roomy/releases/latest)
 [![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
 
-roomy runs other Linux systems in a window on your Linux computer, using KVM and QEMU.
+roomy runs other Linux systems, FreeBSD and Windows 11 in a window on your Linux computer, using KVM and QEMU.
+
+- Each virtual machine's card shows its processor, memory and disk use.
+- Ctrl+Alt+G sends your next shortcut to this computer instead of the guest. You can change the combination.
+- A larger disk reaches a Linux guest by itself once its helpers are installed.
+- A Windows 11 guest gets the security chip (TPM) and Secure Boot it asks for.
+- A FreeBSD guest goes without GPU acceleration, clipboard sharing, shared folders and screen resizing.
 
 <img src="https://github.com/user-attachments/assets/2ebf6fbf-7d4e-4c91-b812-930bae57ab1d" width="100%" alt="roomy's list of virtual machines, next to the window of a running Fedora guest">
 

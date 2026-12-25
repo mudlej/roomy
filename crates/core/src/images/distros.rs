@@ -703,4 +703,20 @@ pub static DISTROS: &[Distro] = &[
             freebsd("Network installer", "bootonly", BY_NETWORK, "FreeBSD-*-RELEASE-amd64-bootonly.iso"),
         ],
     },
+    Distro {
+        id: "windows",
+        name: "Windows 11",
+        group: FirstChoices,
+        tagline: "Microsoft’s system, for the programs that only run there",
+        about: "Microsoft hands out its installation image on its own page only: choose “Windows 11 Disk Image (ISO) for x64 devices” there, then pick the downloaded file as the installation image of a new virtual machine. Using Windows needs a licence from Microsoft.",
+        desktop: "Windows",
+        site: "https://www.microsoft.com/windows",
+        editions: &[edition(
+            "Installer",
+            "installer",
+            "",
+            guest::WINDOWS,
+            website("https://www.microsoft.com/software-download/windows11"),
+        )],
+    },
 ];

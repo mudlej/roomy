@@ -212,21 +212,37 @@ pub struct Firmware {
     /// Template for the per-VM variable store; each VM gets its own copy.
     pub vars_template: PathBuf,
     pub vars_format: String,
+    pub secure_boot: SecureBoot,
+    /// The firmware guards its variables with the processor's system management mode, which
+    /// QEMU has to be told to provide.
+    pub needs_smm: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SecureBoot {
+    No,
+    /// The firmware can do it, but the template holds no keys, so it starts switched off.
+    Capable,
+    /// Switched on, trusting the keys Windows and the common Linux distributions are signed with.
+    On,
 }
 
 /// [`find_firmware`], for when there is no going on without it.
-pub fn require_firmware(env: &Env) -> crate::Result<Firmware> {
-    find_firmware(env).ok_or_else(|| {
-        crate::err!("no UEFI firmware for virtual machines found (run: {} doctor)", crate::env::roomy_command())
+pub fn require_firmware(env: &Env, secure_boot: bool) -> crate::Result<Firmware> {
+    let kind =
+        if secure_boot { "UEFI firmware with Secure Boot, which a Windows guest needs," } else { "UEFI firmware" };
+    find_firmware(env, secure_boot).ok_or_else(|| {
+        crate::err!("no {kind} for virtual machines found (run: {} doctor)", crate::env::roomy_command())
     })
 }
 
-/// Picks UEFI firmware for x86-64 q35 machines without Secure Boot.
+/// Picks UEFI firmware for x86-64 q35 machines: with Secure Boot, switched on where the
+/// distribution ships a template that has it on, or without.
 ///
 /// Uses the firmware descriptors that distributions ship for exactly this
 /// purpose (`/usr/share/qemu/firmware`, overridable in `/etc/qemu/firmware`),
 /// so no distribution-specific paths are hard-coded.
-pub fn find_firmware(env: &Env) -> Option<Firmware> {
+pub fn find_firmware(env: &Env, secure_boot: bool) -> Option<Firmware> {
     let mut descriptors = env.list("/etc/qemu/firmware");
     let overridden: Vec<_> = descriptors.iter().filter_map(|p| p.file_name().map(|n| n.to_owned())).collect();
     descriptors.extend(
@@ -235,12 +251,19 @@ pub fn find_firmware(env: &Env) -> Option<Firmware> {
             .filter(|p| p.file_name().is_none_or(|n| !overridden.iter().any(|o| o == n))),
     );
     descriptors.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    descriptors.iter().filter_map(|d| read_json(d)).find_map(|json| firmware_from_descriptor(env, &json))
+    let mut found = descriptors
+        .iter()
+        .filter_map(|d| read_json(d))
+        .filter_map(|json| firmware_from_descriptor(env, &json))
+        .filter(|firmware| (firmware.secure_boot != SecureBoot::No) == secure_boot);
+    let first = found.next()?;
+    // The first listed wins among equals, as everywhere descriptors are read.
+    Some(found.fold(first, |best, next| if next.secure_boot > best.secure_boot { next } else { best }))
 }
 
 fn firmware_from_descriptor(env: &Env, json: &Value) -> Option<Firmware> {
     let has = |list: &Value, wanted: &str| list.as_array().is_some_and(|a| a.iter().any(|v| v == wanted));
-    if !has(&json["interface-types"], "uefi") || has(&json["features"], "secure-boot") {
+    if !has(&json["interface-types"], "uefi") {
         return None;
     }
     let fits_q35 = json["targets"].as_array()?.iter().any(|target| {
@@ -253,11 +276,18 @@ fn firmware_from_descriptor(env: &Env, json: &Value) -> Option<Firmware> {
     if !fits_q35 || mapping["device"] != "flash" {
         return None;
     }
+    let features = &json["features"];
     let firmware = Firmware {
         code: env.path(mapping["executable"]["filename"].as_str()?),
         code_format: mapping["executable"]["format"].as_str()?.to_owned(),
         vars_template: env.path(mapping["nvram-template"]["filename"].as_str()?),
         vars_format: mapping["nvram-template"]["format"].as_str()?.to_owned(),
+        secure_boot: match (has(features, "secure-boot"), has(features, "enrolled-keys")) {
+            (false, _) => SecureBoot::No,
+            (true, false) => SecureBoot::Capable,
+            (true, true) => SecureBoot::On,
+        },
+        needs_smm: has(features, "requires-smm"),
     };
     (firmware.code.is_file() && firmware.vars_template.is_file()).then_some(firmware)
 }

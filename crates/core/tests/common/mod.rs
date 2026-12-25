@@ -69,6 +69,21 @@ impl FakeHost {
                 "features": ["acpi-s3", "verbose-dynamic"]
             }"#,
         );
+        host.write("/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd", "secure code");
+        host.write(
+            "/usr/share/qemu/firmware/50-edk2-ovmf-x86_64-secure-4m.json",
+            r#"{
+                "interface-types": ["uefi"],
+                "mapping": {
+                    "device": "flash",
+                    "executable": {"filename": "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd", "format": "raw"},
+                    "nvram-template": {"filename": "/usr/share/edk2/x64/OVMF_VARS.4m.fd", "format": "raw"}
+                },
+                "targets": [{"architecture": "x86_64", "machines": ["pc-q35-*"]}],
+                "features": ["acpi-s3", "requires-smm", "secure-boot", "verbose-dynamic"]
+            }"#,
+        );
+        host.install("fake-swtpm", &host.base.join("bin/swtpm"));
         host.install("fake-qemu", &host.base.join("bin/qemu-system-x86_64"));
         host.install("fake-qemu-img", &host.base.join("bin/qemu-img"));
         host.install("fake-virtiofsd", &host.base.join("root/usr/lib/virtiofsd"));

@@ -46,3 +46,43 @@ fn without_a_monitor_the_boot_card_is_used_and_otherwise_the_first() {
     host.write("/sys/class/drm/card0-eDP-1/status", "connected\n");
     assert_eq!(host::display_gpu(&host.env()).unwrap().card, "card0");
 }
+
+#[test]
+fn firmware_is_chosen_by_whether_secure_boot_is_wanted_and_comes_with_keys_when_it_can() {
+    use host::SecureBoot;
+    let host = FakeHost::healthy("firmware");
+    let env = host.env();
+    let plain = host::find_firmware(&env, false).unwrap();
+    assert_eq!((plain.secure_boot, plain.needs_smm), (SecureBoot::No, false));
+    assert!(plain.code.ends_with("OVMF_CODE.4m.fd"));
+    let secure = host::find_firmware(&env, true).unwrap();
+    assert_eq!((secure.secure_boot, secure.needs_smm), (SecureBoot::Capable, true));
+    assert!(secure.code.ends_with("OVMF_CODE.secboot.4m.fd"));
+
+    // A template with keys, where the distribution ships one, wins over one listed before it.
+    host.write("/usr/share/edk2/x64/OVMF_VARS.ms.fd", "vars with keys");
+    host.write(
+        "/usr/share/qemu/firmware/70-secure-enrolled.json",
+        r#"{
+            "interface-types": ["uefi"],
+            "mapping": {
+                "device": "flash",
+                "executable": {"filename": "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd", "format": "raw"},
+                "nvram-template": {"filename": "/usr/share/edk2/x64/OVMF_VARS.ms.fd", "format": "raw"}
+            },
+            "targets": [{"architecture": "x86_64", "machines": ["pc-q35-*"]}],
+            "features": ["enrolled-keys", "requires-smm", "secure-boot"]
+        }"#,
+    );
+    let enrolled = host::find_firmware(&env, true).unwrap();
+    assert_eq!(enrolled.secure_boot, SecureBoot::On);
+    assert!(enrolled.vars_template.ends_with("OVMF_VARS.ms.fd"));
+    assert_eq!(host::find_firmware(&env, false).unwrap(), plain);
+
+    let bare = FakeHost::new("nofirmware");
+    let missing = host::require_firmware(&bare.env(), true).unwrap_err();
+    assert!(
+        missing.message().starts_with("no UEFI firmware with Secure Boot, which a Windows guest needs,"),
+        "{missing}"
+    );
+}

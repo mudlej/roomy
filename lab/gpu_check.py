@@ -10,7 +10,7 @@ its own. This boots the same VM once per combination of
   - the method the window toolkit draws with (its default, OpenGL, Vulkan),
 
 and saves a picture of the window each time, with what each side was using.
-Windows will appear on your screen for about four minutes; leave them alone.
+Windows will appear on your screen for about four minutes. Leave them alone.
 
 Everything is written to work/lab/results/gpu-<timestamp>/ (also work/lab/results/latest-gpu).
 """
@@ -103,43 +103,47 @@ def summary_note(s):
 
 def main():
     ec.start_run("gpu")
+    status = 1
     try:
+        built = True
         if os.environ.get("ROOMY_LAB_SKIP_BUILD") != "1":
-            if not gc.build():
-                return
-            with step("tests") as d:
-                r = sh("cargo test --workspace > '%s' 2>&1; echo rc=$?" % (ec.OUT / "tests.log"), timeout=1800)
-                d["cargo"] = r["out"].strip()
-                d["results"] = sh("grep -E 'test result|FAILED|panicked' '%s'" % (ec.OUT / "tests.log"))["out"]
-                expect(d, "rc=0" in d["cargo"], "tests failed on this machine; see tests.log")
-        with step("cards") as d:
-            d["cards"] = describe_cards()
-            d["dev_dri"] = sh("ls -l /dev/dri /dev/dri/by-path 2>&1")["out"]
-            d["lspci"] = sh("lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display'")["out"]
-            d["session"] = {k: os.environ.get(k) for k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
-                                                           "GSK_RENDERER", "DRI_PRIME", "MESA_VK_DEVICE_SELECT")}
-            d["egl"] = sh("eglinfo -B 2>&1 | grep -Ei 'platform|vendor|renderer|device' | head -40", timeout=20)["out"]
-            d["vulkan"] = sh("vulkaninfo --summary 2>&1 | grep -Ei 'deviceName|deviceType|driverName' | head -20", timeout=20)["out"]
-            (ec.OUT / "doctor.txt").write_text(roomy("doctor")["out"])
-        nodes = sorted(f"/dev/dri/{n}" for card in ec.REPORT["steps"][-1]["data"].get("cards", []) for n in card["render_node"])
-        with step("prepare") as d:
-            ec.require_base_image()
-            _key, key_pub = ec.new_key(ec.WORK)
-            folder, _port, created = ec.create_vm("gpu-probe", key_pub, ["--gpu"])
-            d["create"] = created
-            d["nodes"] = nodes
-        if ec.REPORT["steps"][-1]["ok"]:
-            for node in [None, *nodes]:
-                for renderer in (None, "ngl", "vulkan"):
-                    name = f"{os.path.basename(node) if node else 'auto'}-{renderer or 'default'}"
-                    one_combination(folder, name, node, renderer)
+            built = gc.build()
+            if built:
+                with step("tests") as d:
+                    r = sh(["cargo", "test", "--workspace"], log_path=ec.OUT / "tests.log", timeout=1800)
+                    d["cargo"] = r["rc"]
+                    d["results"] = sh(["grep", "-E", "test result|FAILED|panicked", str(ec.OUT / "tests.log")])["out"]
+                    expect(d, r["rc"] == 0, "tests failed on this machine. See tests.log")
+        if built:
+            with step("cards") as d:
+                d["cards"] = describe_cards()
+                d["dev_dri"] = sh("ls -l /dev/dri /dev/dri/by-path 2>&1")["out"]
+                d["lspci"] = sh("lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display'")["out"]
+                d["session"] = {k: os.environ.get(k) for k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+                                                               "GSK_RENDERER", "DRI_PRIME", "MESA_VK_DEVICE_SELECT")}
+                d["egl"] = sh("eglinfo -B 2>&1 | grep -Ei 'platform|vendor|renderer|device' | head -40", timeout=20)["out"]
+                d["vulkan"] = sh("vulkaninfo --summary 2>&1 | grep -Ei 'deviceName|deviceType|driverName' | head -20", timeout=20)["out"]
+                (ec.OUT / "doctor.txt").write_text(roomy("doctor")["out"])
+            nodes = sorted(f"/dev/dri/{n}" for card in ec.REPORT["steps"][-1]["data"].get("cards", []) for n in card["render_node"])
+            with step("prepare") as d:
+                ec.require_base_image()
+                _key, key_pub = ec.new_key(ec.WORK)
+                folder, _port, created = ec.create_vm("gpu-probe", key_pub, ["--gpu"])
+                d["create"] = created
+                d["nodes"] = nodes
+            if ec.REPORT["steps"][-1]["ok"]:
+                for node in [None, *nodes]:
+                    for renderer in (None, "ngl", "vulkan"):
+                        name = f"{os.path.basename(node) if node else 'auto'}-{renderer or 'default'}"
+                        one_combination(folder, name, node, renderer)
     except KeyboardInterrupt:
         log("interrupted")
         ec.REPORT["interrupted"] = True
     finally:
         pictures = sorted(str(p.relative_to(ec.OUT)) for p in ec.OUT.glob("*/*-vm.png"))
-        ec.finish_run(f"roomy GPU picture experiment {ec.TS}", stop=lambda: sh(["pkill", "-f", str(gc.GUI)]),
-                      note=summary_note, extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
+        status = ec.finish_run(f"roomy GPU picture experiment {ec.TS}", stop=gc.stop_windows,
+                               note=summary_note, extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
+    return status
 
 
 if __name__ == "__main__":

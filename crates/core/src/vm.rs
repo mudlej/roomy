@@ -8,6 +8,7 @@
 //!   roomy.toml             settings (this module's `Config`)
 //!   disk.qcow2             virtual disk, grows as the guest writes
 //!   firmware-vars.fd       the VM's UEFI variable store
+//!   tpm/                   what the VM's security chip (TPM) holds. Only a Windows guest has one.
 //!   state/suspend.state    guest memory saved by Suspend, present only while suspended
 //!   state/suspend.toml     the settings the suspended guest was started with
 //!   logs/                  output of QEMU and helpers from the latest run
@@ -18,7 +19,7 @@ use crate::env::Env;
 use crate::error::Context;
 use crate::host;
 use crate::process::run_capture;
-use crate::{Result, err, qemu};
+use crate::{Result, err, qemu, tpm};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;
@@ -32,6 +33,9 @@ pub const SCHEMA: u32 = 1;
 const SUPERVISOR_EXIT: Duration = Duration::from_secs(10);
 
 const DISK_FILE: &str = "disk.qcow2";
+const THUMBNAIL_FILE: &str = "thumbnail.png";
+const THUMBNAIL_PARTIAL_FILE: &str = "thumbnail.png.partial";
+const FIRMWARE_VARS_FILE: &str = "firmware-vars.fd";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +65,17 @@ pub struct Config {
     pub shared_folders: Vec<SharedFolder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_forwards: Vec<PortForward>,
+    /// Whether the window keeps a small picture of the guest's screen for the list of VMs.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub thumbnail: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +130,12 @@ impl Config {
     /// keeps working and can still be told to stop asking.
     pub(crate) fn fit_guest_system(&mut self, before: Option<&Config>) -> Result<()> {
         let system = self.system();
+        if before.is_some_and(|before| before.system().is_windows() != system.is_windows()) {
+            return Err(err!(
+                "the guest system cannot be changed to or from Windows, because a virtual machine for Windows is \
+                 built from other parts. Create a new virtual machine instead"
+            ));
+        }
         let before = before.filter(|before| before.os == self.os);
         // Clipboard sharing is on unless switched off: a newly chosen system that cannot do it goes without.
         if before.is_none() && !system.offers(Feature::Clipboard) {
@@ -158,6 +179,15 @@ impl Config {
         }
         if self.disk.is_empty() || self.disk.contains('/') {
             return Err(err!("the disk must be a file inside the virtual machine's folder, not '{}'", self.disk));
+        }
+        if let Some(what) = match self.disk.as_str() {
+            THUMBNAIL_FILE => Some("the picture in the list"),
+            THUMBNAIL_PARTIAL_FILE => Some("the temporary file of the picture in the list"),
+            CONFIG_FILE => Some("the settings file"),
+            FIRMWARE_VARS_FILE => Some("the firmware variables"),
+            _ => None,
+        } {
+            return Err(err!("the disk cannot be called '{}': roomy uses that name for {what}", self.disk));
         }
         for (i, share) in self.shared_folders.iter().enumerate() {
             let valid = !share.name.is_empty()
@@ -223,7 +253,7 @@ impl Folder {
     }
 
     pub fn firmware_vars(&self) -> PathBuf {
-        self.dir.join("firmware-vars.fd")
+        self.dir.join(FIRMWARE_VARS_FILE)
     }
 
     /// The image format of this VM's firmware variables, read from the file itself.
@@ -236,6 +266,10 @@ impl Folder {
         let mut file = File::open(self.firmware_vars()).ok()?;
         let read = file.read(&mut magic).ok()?;
         Some(if read == magic.len() && magic == *b"QFI\xfb" { "qcow2" } else { "raw" })
+    }
+
+    pub fn tpm_dir(&self) -> PathBuf {
+        self.dir.join("tpm")
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -272,7 +306,7 @@ impl Folder {
 
     /// A small picture of the screen as the window last showed it, for lists of VMs.
     pub fn thumbnail(&self) -> PathBuf {
-        self.dir.join("thumbnail.png")
+        self.dir.join(THUMBNAIL_FILE)
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -349,8 +383,11 @@ impl Folder {
 pub fn create(env: &Env, parent: &Path, new: NewVm) -> Result<Folder> {
     let qemu_path = env.require(host::QEMU_PROGRAM)?;
     let qemu_img = env.require("qemu-img")?;
-    let firmware = host::require_firmware(env)?;
-    catalog::chosen(&new.os)?;
+    let system = catalog::chosen(&new.os)?;
+    let firmware = host::require_firmware(env, system.is_windows())?;
+    if system.is_windows() {
+        env.require(tpm::PROGRAM)?;
+    }
 
     let mut config = Config {
         schema: SCHEMA,
@@ -366,6 +403,7 @@ pub fn create(env: &Env, parent: &Path, new: NewVm) -> Result<Folder> {
         features: new.features,
         shared_folders: new.shared_folders,
         port_forwards: new.port_forwards,
+        thumbnail: true,
     };
     config.fit_guest_system(None)?;
     config.validate()?;
@@ -550,6 +588,7 @@ pub(crate) fn example_config() -> Config {
         features: Features::default(),
         shared_folders: vec![],
         port_forwards: vec![],
+        thumbnail: true,
     }
 }
 
@@ -609,6 +648,17 @@ mod tests {
         assert!(broken(|c| c.cpus = 0).contains("at least 1 processor"));
         assert!(broken(|c| c.memory_mb = 128).contains("256 MB"));
         assert!(broken(|c| c.disk = "../other.qcow2".into()).contains("inside the virtual machine's folder"));
+        for (name, why) in [
+            (THUMBNAIL_FILE, "picture in the list"),
+            (THUMBNAIL_PARTIAL_FILE, "temporary file"),
+            (CONFIG_FILE, "settings file"),
+            (FIRMWARE_VARS_FILE, "firmware variables"),
+        ] {
+            let mut config = example_config();
+            config.disk = name.into();
+            let message = config.validate().unwrap_err().message().to_owned();
+            assert!(message.contains("roomy uses that name for") && message.contains(why), "{message}");
+        }
         assert!(broken(|c| c.shared_folders = vec![share("my files")]).contains("not usable"));
         assert!(broken(|c| c.shared_folders = vec![share("docs"), share("docs")]).contains("both named 'docs'"));
     }

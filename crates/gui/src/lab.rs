@@ -9,8 +9,9 @@
 //!   pointer    contains `<across> <down>` as fractions of the screen, then optionally `click`: point there
 //!   clipboard  contains text: offer it to the guest as this computer's clipboard
 //!   open       contains `downloads` or `downloads:<system>`: open the download window (showing
-//!              that system); `shot` then also saves `<name>-downloads.png`. Or `create:<guest
+//!              that system). `shot` then also saves `<name>-downloads.png`. Or `create:<guest
 //!              system>`: open the "New Virtual Machine" dialog as an image of that system leads to it
+//!   info       contains a VM's name: open that row's details popover, so a `shot` taken afterwards shows it
 //!   stop       quit
 //!
 //! Each file is removed once obeyed. Also read at startup:
@@ -20,7 +21,7 @@
 
 use crate::library::Library;
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib, graphene, gsk};
 use roomy_core::control::State;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -31,8 +32,41 @@ pub fn directory() -> Option<PathBuf> {
     std::env::var_os("ROOMY_GUI_LAB").map(PathBuf::from)
 }
 
+async fn library_picture(library: &Library, path: &Path) -> Result<(), String> {
+    let window = library.window();
+    let Some(details) = library.details_popover() else { return picture(window, path, None) };
+    // The popup has its own surface and may be mapped before its first frame.
+    let paintable = gtk::WidgetPaintable::new(Some(&details));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let node = loop {
+        if details.is_mapped() && details.width() > 0 && details.height() > 0 {
+            let overlay = gtk::Snapshot::new();
+            paintable.snapshot(&overlay, f64::from(details.width()), f64::from(details.height()));
+            if let Some(node) = overlay.to_node() {
+                break node;
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("the details drew nothing".to_owned());
+        }
+        glib::timeout_future(Duration::from_millis(16)).await;
+    };
+    let popup = details.surface().and_downcast::<gdk::Popup>().ok_or("the details are not on screen")?;
+    let (wx, wy) = window.surface_transform();
+    let (px, py) = details.surface_transform();
+    let position = graphene::Point::new(
+        (f64::from(popup.position_x()) + px - wx) as f32,
+        (f64::from(popup.position_y()) + py - wy) as f32,
+    );
+    picture(window, path, Some((position, node)))
+}
+
 /// Saves a picture of a window as it is drawn right now.
-fn picture(window: &impl IsA<gtk::Widget>, path: &Path) -> Result<(), String> {
+fn picture(
+    window: &impl IsA<gtk::Widget>,
+    path: &Path,
+    details: Option<(graphene::Point, gsk::RenderNode)>,
+) -> Result<(), String> {
     let (width, height) = (window.width(), window.height());
     if width <= 0 || height <= 0 {
         return Err("the window has no size yet".to_owned());
@@ -40,6 +74,10 @@ fn picture(window: &impl IsA<gtk::Widget>, path: &Path) -> Result<(), String> {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+    if let Some((position, node)) = details {
+        snapshot.translate(&position);
+        snapshot.append_node(node);
+    }
     let node = snapshot.to_node().ok_or("the window drew nothing")?;
     let renderer = window.native().and_then(|native| native.renderer()).ok_or("the window is not on screen")?;
     renderer.render_texture(&node, None).save_to_png(path).map_err(|e| e.to_string())
@@ -104,7 +142,7 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
         glib::timeout_future(Duration::from_millis(1500)).await;
         let machine = std::env::var_os("ROOMY_GUI_LAB_VM").and_then(|vm| library.open_machine(Path::new(&vm)));
         if let Some(machine) = &machine {
-            // The state is asked for in the background; give the answer a moment to arrive.
+            // The state is asked for in the background. Give the answer a moment to arrive.
             glib::timeout_future(Duration::from_millis(1500)).await;
             if matches!(machine.state(), State::Off | State::Suspended) {
                 machine.start();
@@ -114,19 +152,23 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
         while started.elapsed() < Duration::from_secs(seconds) {
             glib::timeout_future(Duration::from_millis(500)).await;
             let at = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+            if let Some(name) = take("info")
+                && !library.open_info(&name)
+            {
+                notes.push(format!("info: no row for {name}"));
+            }
             if let Some(name) = take("shot") {
-                if let Err(e) = picture(library.window(), &dir.join(format!("{name}-library.png"))) {
+                if let Err(e) = library_picture(&library, &dir.join(format!("{name}-library.png"))).await {
                     notes.push(format!("{name}: library picture: {e}"));
                 }
-                if let Some(Err(e)) = machine.as_ref().map(|m| picture(m.window(), &dir.join(format!("{name}-vm.png"))))
-                {
-                    notes.push(format!("{name}: vm picture: {e}"));
-                }
                 if let Some(machine) = &machine {
+                    if let Err(e) = picture(machine.window(), &dir.join(format!("{name}-vm.png")), None) {
+                        notes.push(format!("{name}: vm picture: {e}"));
+                    }
                     shots.insert(name.clone(), json!({ "bright_area": bright_area(machine.screen()) }));
                 }
-                if let Some(Err(e)) =
-                    catalog.as_ref().map(|c| picture(c.window(), &dir.join(format!("{name}-downloads.png"))))
+                if let Some(catalog) = &catalog
+                    && let Err(e) = picture(catalog.window(), &dir.join(format!("{name}-downloads.png")), None)
                 {
                     notes.push(format!("{name}: downloads picture: {e}"));
                 }
@@ -184,7 +226,7 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
                     "window_size": [machine.window().width(), machine.window().height()],
                     "window_visible": machine.window().is_visible(),
                     "shows": machine.lab_facts(),
-                    // Set by the desktop when the window is covered or minimised; drawing pauses then.
+                    // Set by the desktop when the window is covered or minimised. Drawing pauses then.
                     "window_suspended": machine.window().is_suspended(),
                 })
             });
@@ -196,6 +238,7 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
                 "graphics_devices_open": crate::graphics_devices_open(),
                 "window_render_node": crate::window_render_node(),
                 "library_window_size": [library.window().width(), library.window().height()],
+                "cards": library.cards(),
                 "first_frame_at": first_frame_at,
                 "notes": notes,
                 "shots": shots,

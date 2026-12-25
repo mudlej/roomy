@@ -7,11 +7,12 @@
 
 use crate::MIN_QEMU;
 use crate::env::{Env, roomy_command};
-use crate::host::{self, CpuVirtualization, Firmware, KvmAccess, Version};
-use crate::process::{KillOnDrop, read_tail, run_capture, spawn_logged, wait_with_limit};
+use crate::host::{self, CpuVirtualization, Firmware, KvmAccess, SecureBoot, Version};
+use crate::process::{DaemonFailure, KillOnDrop, read_tail, run_capture, spawn_logged, wait_with_limit};
 use crate::qmp::Qmp;
-use crate::shares::{self, DaemonFailure};
+use crate::shares;
 use crate::time::utc_timestamp;
+use crate::{qemu, tpm};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::fs;
@@ -190,10 +191,10 @@ pub fn run(env: &Env) -> Report {
     }
     checks.push(check_qemu_img(env));
 
-    let firmware = host::find_firmware(env);
+    let firmware = host::find_firmware(env, false);
     let virtiofsd = host::find_virtiofsd(env);
     match (&qemu, Scratch::create(&env.runtime_dir)) {
-        (Some((qemu, _)), Ok(scratch)) => {
+        (Some((qemu, version)), Ok(scratch)) => {
             let trial = Trial { qemu, scratch: &scratch };
             let (start, machine) = check_vm_start(&trial);
             if let Some(machine) = machine {
@@ -219,6 +220,7 @@ pub fn run(env: &Env) -> Report {
                     let (id, title) = GPU;
                     Check::new(id, title, Status::Skipped, "not checked: the display has to work first (see above)")
                 });
+                checks.push(check_windows(&trial, env, *version));
             } else {
                 checks.extend(skipped_trials("starting a virtual machine failed"));
             }
@@ -308,7 +310,11 @@ const DEVICES: (&str, &str) = ("devices", "Display, sound and clipboard devices"
 const FIRMWARE: (&str, &str) = ("firmware", "UEFI firmware");
 const SHARED_FOLDERS: (&str, &str) = ("shared-folders", "Shared folders");
 const GPU: (&str, &str) = ("gpu", "GPU acceleration");
-const TRIAL_CHECKS: [(&str, &str); 4] = [DEVICES, FIRMWARE, SHARED_FOLDERS, GPU];
+const WINDOWS: (&str, &str) = ("windows", "Windows guests");
+const TRIAL_CHECKS: [(&str, &str); 5] = [DEVICES, FIRMWARE, SHARED_FOLDERS, GPU, WINDOWS];
+
+/// QEMU 10.1 before this lost the clipboard of a Windows guest's helper after its first use.
+const WINDOWS_CLIPBOARD_QEMU: Version = Version { major: 10, minor: 1, micro: 3 };
 
 /// The part of QEMU its refusal says is not installed. Distributions package QEMU's displays,
 /// sound outputs and devices separately, and QEMU names the first one it misses.
@@ -530,6 +536,54 @@ fn check_shared_folders(trial: &Trial, virtiofsd: Option<&Path>) -> Check {
         let log = format!("{}\n{}", outcome.log, read_tail(&log_path, 15));
         unavailable("QEMU could not attach a shared folder", log)
     }
+}
+
+fn check_windows(trial: &Trial, env: &Env, qemu: Version) -> Check {
+    let (id, title) = WINDOWS;
+    let unavailable =
+        |what: &str| Check::new(id, title, Status::Warning, format!("{what}. Windows guests are unavailable"));
+    let Some(firmware) = host::find_firmware(env, true) else {
+        return unavailable("no UEFI firmware with Secure Boot was found")
+            .fix_by_setup("Install the OVMF / edk2 firmware package for x86-64.");
+    };
+    let Some(swtpm) = env.find_program(tpm::PROGRAM) else {
+        return unavailable("swtpm is not installed").fix_by_setup("");
+    };
+    let (socket, log_path) = (trial.scratch.dir.join("tpm.sock"), trial.scratch.dir.join("swtpm.log"));
+    let _tpm = match tpm::start(&swtpm, &trial.scratch.dir.join("tpm"), &socket, &log_path) {
+        Ok(tpm) => tpm,
+        Err(DaemonFailure::CannotRun(e)) => return unavailable("swtpm could not be started").log(e.to_string()),
+        Err(DaemonFailure::DidNotStart) => {
+            return unavailable("swtpm did not accept roomy's configuration").log(read_tail(&log_path, 15));
+        }
+    };
+    let vars = trial.scratch.dir.join("windows-firmware-vars");
+    if let Err(e) = fs::copy(&firmware.vars_template, &vars) {
+        return unavailable(&format!("cannot copy {}: {e}", firmware.vars_template.display()));
+    }
+    let code = format!("if=pflash,unit=0,readonly=on,format={},file={}", firmware.code_format, firmware.code.display());
+    let vars = format!("if=pflash,unit=1,format={},file={}", firmware.vars_format, vars.display());
+    let (cpu, chardev) = (format!("host,{}", qemu::HYPERV), format!("socket,id=tpm,path={}", socket.display()));
+    let mut extra = vec!["-display", "none", "-cpu", &cpu, "-drive", &code, "-drive", &vars];
+    if firmware.needs_smm {
+        extra.extend(["-machine", "smm=on", "-global", "driver=cfi.pflash01,property=secure,value=on"]);
+    }
+    extra.extend(["-chardev", &chardev, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0"]);
+    let outcome = trial.run("windows", &extra, &[]);
+    if !outcome.started {
+        let log = format!("{}\n{}", outcome.log, read_tail(&log_path, 15));
+        return unavailable("QEMU could not start a virtual machine built for Windows").log(log);
+    }
+    let secure_boot = match firmware.secure_boot {
+        SecureBoot::On => "Secure Boot is on",
+        _ => "Secure Boot is available but starts switched off, as this system's firmware comes without keys",
+    };
+    let clipboard = if qemu < WINDOWS_CLIPBOARD_QEMU {
+        format!(". Copy and paste with a Windows guest needs QEMU {WINDOWS_CLIPBOARD_QEMU} or newer")
+    } else {
+        String::new()
+    };
+    Check::new(id, title, Status::Ok, format!("a security chip (TPM 2.0) works, and {secure_boot}{clipboard}"))
 }
 
 fn check_gpu(trial: &Trial, render_node: Option<&Path>) -> Check {

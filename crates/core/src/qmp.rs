@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub enum QmpError {
     Io(io::Error),
-    /// QEMU did not answer in time. The connection must not be reused.
+    /// QEMU did not answer in time.
     Timeout,
     /// QEMU closed the connection or exited.
     Closed,
@@ -44,6 +44,8 @@ impl std::error::Error for QmpError {}
 
 pub struct Qmp {
     reader: BufReader<UnixStream>,
+    // A deadline can fall in the middle of a reply, before we see its id.
+    partial: Vec<u8>,
     writer: UnixStream,
     next_id: u64,
     events: Vec<Value>,
@@ -70,6 +72,7 @@ impl Qmp {
         let writer = stream.try_clone().map_err(QmpError::Io)?;
         let mut qmp = Qmp {
             reader: BufReader::new(stream),
+            partial: Vec::new(),
             writer,
             next_id: 0,
             events: Vec::new(),
@@ -85,7 +88,16 @@ impl Qmp {
 
     /// Runs one command and returns its result.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value, QmpError> {
-        self.run(command, arguments, None)
+        self.execute_until(command, arguments, Instant::now() + self.command_timeout)
+    }
+
+    pub(crate) fn execute_until(
+        &mut self,
+        command: &str,
+        arguments: Option<Value>,
+        deadline: Instant,
+    ) -> Result<Value, QmpError> {
+        self.run(command, arguments, None, deadline)
     }
 
     /// Runs one command with an open file descriptor attached, which is how
@@ -96,10 +108,16 @@ impl Qmp {
         arguments: Option<Value>,
         fd: BorrowedFd<'_>,
     ) -> Result<Value, QmpError> {
-        self.run(command, arguments, Some(fd))
+        self.run(command, arguments, Some(fd), Instant::now() + self.command_timeout)
     }
 
-    fn run(&mut self, command: &str, arguments: Option<Value>, fd: Option<BorrowedFd<'_>>) -> Result<Value, QmpError> {
+    fn run(
+        &mut self,
+        command: &str,
+        arguments: Option<Value>,
+        fd: Option<BorrowedFd<'_>>,
+        deadline: Instant,
+    ) -> Result<Value, QmpError> {
         self.next_id += 1;
         let id = self.next_id;
         let mut request = json!({ "execute": command, "id": id });
@@ -108,13 +126,13 @@ impl Qmp {
         }
         let mut line = request.to_string();
         line.push('\n');
+        self.writer.set_write_timeout(Some(remaining(deadline)?)).map_err(QmpError::Io)?;
         match fd {
             Some(fd) => crate::fdpass::send_with_fd(&self.writer, line.as_bytes(), fd),
             None => self.writer.write_all(line.as_bytes()),
         }
         .map_err(io_error)?;
 
-        let deadline = Instant::now() + self.command_timeout;
         loop {
             let mut message = self.read_message(deadline)?;
             if message.get("event").is_some() {
@@ -138,18 +156,29 @@ impl Qmp {
     }
 
     fn read_message(&mut self, deadline: Instant) -> Result<Value, QmpError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(QmpError::Timeout);
-        }
-        self.reader.get_ref().set_read_timeout(Some(remaining)).map_err(QmpError::Io)?;
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(0) => Err(QmpError::Closed),
-            Ok(_) => serde_json::from_str(&line).map_err(|e| QmpError::Protocol(format!("{e}: {line:?}"))),
-            Err(e) => Err(io_error(e)),
+        loop {
+            self.reader.get_ref().set_read_timeout(Some(remaining(deadline)?)).map_err(QmpError::Io)?;
+            let bytes = self.reader.fill_buf().map_err(io_error)?;
+            if bytes.is_empty() {
+                return Err(QmpError::Closed);
+            }
+            let newline = bytes.iter().position(|&b| b == b'\n');
+            let count = newline.map_or(bytes.len(), |i| i + 1);
+            self.partial.extend_from_slice(&bytes[..count]);
+            self.reader.consume(count);
+            if newline.is_some() {
+                let message = serde_json::from_slice(&self.partial)
+                    .map_err(|e| QmpError::Protocol(format!("{e}: {:?}", String::from_utf8_lossy(&self.partial))));
+                self.partial.clear();
+                return message;
+            }
         }
     }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, QmpError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(QmpError::Timeout) } else { Ok(left) }
 }
 
 fn io_error(e: io::Error) -> QmpError {

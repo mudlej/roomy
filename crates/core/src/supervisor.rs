@@ -18,13 +18,16 @@ use crate::control::{self, ReadyMessage, Reply, Request, State};
 use crate::env::Env;
 use crate::error::Context;
 use crate::host::{self, Firmware};
-use crate::process::{KillOnDrop, read_tail, spawn_logged, start_fresh_log, wait_until, wait_with_limit};
+use crate::process::{
+    DaemonFailure, KillOnDrop, read_tail, spawn_logged, start_fresh_log, wait_until, wait_with_limit,
+};
 use crate::qemu::{self, Launch, Sockets, ids};
 use crate::qmp::{Qmp, QmpError};
-use crate::shares::{self, DaemonFailure};
+use crate::shares;
 use crate::time::utc_timestamp_secs;
+use crate::usage::{self, Sample};
 use crate::vm::{self, Config, Folder};
-use crate::{Result, err, fdpass};
+use crate::{Result, err, fdpass, tpm};
 use serde_json::json;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -37,6 +40,11 @@ use std::time::{Duration, Instant, SystemTime};
 /// How long a guest gets to shut down when the supervisor itself is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Windows' installation disc starts only if a key is pressed while it asks for one, in the first
+/// seconds after the firmware. Windows' setup itself, which a key would disturb, takes longer to load.
+const DISC_PROMPT: Duration = Duration::from_secs(12);
+/// A virtual disk nothing was written to yet takes less than this of this computer's disk.
+const EMPTY_DISK_BYTES: u64 = 1 << 20;
 
 /// Runs a VM until it powers off or is suspended.
 ///
@@ -63,10 +71,16 @@ struct Supervisor {
     /// The settings the guest is running with.
     config: Config,
     state: State,
+    /// When the supervisor started, from a clock that never jumps.
+    started: Instant,
+    /// When the guest last started or resumed.
+    resumed: Instant,
     /// Why the guest is paused when roomy did not pause it (e.g. a full disk).
     trouble: Option<String>,
     /// When a stop requested through the `stop` flag turns into force-off.
     stop_deadline: Option<Instant>,
+    /// Until when a key is pressed for the guest, to start Windows' installation disc.
+    disc_prompt_until: Option<Instant>,
     agent: Agent,
     qmp: Qmp,
     qemu_log: PathBuf,
@@ -90,6 +104,7 @@ struct Supervisor {
 
 impl Supervisor {
     fn start(env: &Env, dir: &Path) -> Result<Supervisor> {
+        let started = Instant::now();
         let folder = Folder::open(dir)?;
         let lock = folder.lock_after_supervisor()?.ok_or_else(|| err!("the virtual machine is already running"))?;
         folder.ensure_dirs()?;
@@ -105,7 +120,7 @@ impl Supervisor {
         };
 
         let qemu_path = env.require(host::QEMU_PROGRAM)?;
-        let firmware = host::require_firmware(env)?;
+        let firmware = host::require_firmware(env, config.system().is_windows())?;
         check_files(&folder, &mut config, &firmware, restoring)?;
 
         let runtime = RuntimeDir(control::prepare_runtime_dir(env, &folder)?);
@@ -114,7 +129,10 @@ impl Supervisor {
             .and_then(|l| l.set_nonblocking(true).map(|()| l))
             .context(format!("cannot open the control socket {}", control::control_socket(env, &folder).display()))?;
 
-        let helpers = start_share_daemons(env, &folder, &config, &sockets)?;
+        let mut helpers = start_share_daemons(env, &folder, &config, &sockets)?;
+        if config.system().is_windows() {
+            helpers.push(start_tpm(env, &folder, &sockets)?);
+        }
 
         let qemu_log = folder.log_dir().join("qemu.log");
         start_fresh_log(&qemu_log);
@@ -136,6 +154,8 @@ impl Supervisor {
         for pattern in std::env::var("ROOMY_QEMU_TRACE").unwrap_or_default().split_whitespace() {
             args.extend(["-trace".to_owned(), pattern.to_owned()]);
         }
+        // For the lab: ROOMY_QEMU_ARGS gives QEMU more arguments, such as a second disc.
+        args.extend(std::env::var("ROOMY_QEMU_ARGS").unwrap_or_default().split_whitespace().map(str::to_owned));
         let mut qemu = KillOnDrop(
             spawn_logged(&qemu_path, &args, &qemu_log).context(format!("cannot run {}", qemu_path.display()))?,
         );
@@ -148,8 +168,11 @@ impl Supervisor {
             folder,
             config,
             state: State::Starting,
+            started,
+            resumed: started,
             trouble: None,
             stop_deadline: None,
+            disc_prompt_until: None,
             render_node,
             agent_seen: false,
             agent_checked: None,
@@ -163,6 +186,14 @@ impl Supervisor {
             _runtime: runtime,
             _lock: lock,
         };
+        let polling = json!({
+            "path": qemu::balloon_path(),
+            "property": "guest-stats-polling-interval",
+            "value": 2,
+        });
+        if let Err(e) = supervisor.qmp.execute("qom-set", Some(polling)) {
+            log(&format!("could not ask QEMU to report guest memory: {e}"));
+        }
         if restoring {
             supervisor.load_saved_state()?;
         }
@@ -172,7 +203,7 @@ impl Supervisor {
             supervisor.command("set_link", json!({ "name": ids::NIC, "up": false }))?;
         }
         supervisor.command("cont", json!({}))?;
-        supervisor.state = State::Running;
+        supervisor.mark_running();
         supervisor.record_running();
         if restoring {
             // The guest is running again: the saved state is spent for good.
@@ -181,9 +212,18 @@ impl Supervisor {
             let note = supervisor.sync_clock();
             log(&format!("restored from saved state{}", note.map(|n| format!(" ({n})")).unwrap_or_default()));
         } else {
+            supervisor.expect_disc_prompt();
             log("started");
         }
         Ok(supervisor)
+    }
+
+    fn expect_disc_prompt(&mut self) {
+        let disk_is_empty =
+            || fs::metadata(self.folder.disk_path(&self.config)).is_ok_and(|disk| disk.len() < EMPTY_DISK_BYTES);
+        if self.config.system().is_windows() && self.config.install_image.is_some() && disk_is_empty() {
+            self.disc_prompt_until = Some(Instant::now() + DISC_PROMPT);
+        }
     }
 
     /// Loads the suspended guest's memory into the waiting QEMU.
@@ -274,6 +314,11 @@ impl Supervisor {
 
     fn dispatch(&mut self, request: Request) -> Reply {
         let result = match request {
+            Request::Usage => {
+                let mut reply = self.reply(true, None, None);
+                reply.usage = self.sample();
+                return reply;
+            }
             Request::Status => Ok(None),
             Request::Pause => self.pause(),
             Request::Resume => self.resume(),
@@ -281,7 +326,7 @@ impl Supervisor {
             Request::Shutdown => self.shutdown(),
             Request::ForceOff => self.force_off(),
             Request::Restart => self.restart(),
-            Request::ForceRestart => self.command("system_reset", json!({})).map(|()| None),
+            Request::ForceRestart => self.force_restart(),
             Request::Display => self.open_display(),
             Request::SetNetwork { on } => self.set_network(on),
             Request::GrowDisk { size_gb } => self.grow_disk(size_gb),
@@ -296,7 +341,61 @@ impl Supervisor {
     }
 
     fn reply(&self, ok: bool, error: Option<String>, note: Option<String>) -> Reply {
-        Reply { ok, state: self.state, error, note, guest_agent: self.agent_seen }
+        Reply { ok, state: self.state, error, note, guest_agent: self.agent_seen, usage: None }
+    }
+
+    /// The VM's usage figures right now, or `None` when they cannot be read or it is not running.
+    fn sample(&mut self) -> Option<Sample> {
+        if !matches!(self.state, State::Running | State::Paused) {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let balloon = json!({
+            "path": qemu::balloon_path(),
+            "property": "guest-stats",
+        });
+        let memory = match self.qmp.execute_until("qom-get", Some(balloon), deadline) {
+            Ok(stats) => {
+                let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+                let recently_resumed = self.resumed.elapsed() < Duration::from_secs(usage::FRESH_SECONDS);
+                usage::guest_memory(&stats, now, self.state == State::Paused, recently_resumed)
+            }
+            Err(QmpError::Command { .. }) => None,
+            Err(_) => return None,
+        };
+        let pid = self.qemu.0.id();
+        let memory_held = usage::process_rss(pid)?;
+        let cpus = self.qmp.execute_until("query-cpus-fast", None, deadline).ok()?;
+        let threads = cpus.as_array()?;
+        if threads.is_empty() {
+            return None;
+        }
+        // Both counters share a timestamp, so keep their skew small against the one-second refresh.
+        let deadline = deadline.min(Instant::now() + Duration::from_millis(100));
+        let mut ticks = 0u64;
+        for cpu in threads {
+            let tid = cpu.get("thread-id")?.as_u64()?;
+            ticks = ticks.checked_add(usage::thread_ticks(pid, tid)?)?;
+        }
+        let blockstats = self.qmp.execute_until("query-blockstats", None, deadline).ok()?;
+        let at = Instant::now();
+        if at >= deadline {
+            return None;
+        }
+        let disk = blockstats
+            .as_array()?
+            .iter()
+            .find(|entry| entry.get("node-name").and_then(serde_json::Value::as_str) == Some(ids::DISK))?;
+        let stats = disk.get("stats")?;
+        Some(Sample {
+            at_ms: at.duration_since(self.started).as_millis() as u64,
+            cpu_ms: ticks.checked_mul(1000)? / usage::clock_ticks()?,
+            cpus: u32::try_from(threads.len()).ok()?,
+            memory,
+            memory_held,
+            disk_read: stats.get("rd_bytes")?.as_u64()?,
+            disk_written: stats.get("wr_bytes")?.as_u64()?,
+        })
     }
 
     /// Writes down what the guest is running with, for clients to compare with the settings file.
@@ -316,8 +415,31 @@ impl Supervisor {
 
     fn grow_disk(&mut self, size_gb: u64) -> Result<Option<String>> {
         let bytes = size_gb.checked_mul(1 << 30).ok_or_else(|| err!("that disk size is too large"))?;
+        let current = self.disk_size()?;
+        if bytes < current {
+            let current_gb = current.div_ceil(1 << 30);
+            return Err(err!(
+                "the disk is already {current_gb} GB and cannot be made smaller ({size_gb} GB was asked for)"
+            ));
+        }
+        if bytes == current {
+            return Ok(None);
+        }
         self.command("block_resize", json!({ "node-name": ids::DISK, "size": bytes }))?;
         Ok(None)
+    }
+
+    /// The disk's virtual size as QEMU currently has it.
+    fn disk_size(&mut self) -> Result<u64> {
+        let nodes = self
+            .qmp
+            .execute("query-named-block-nodes", None)
+            .map_err(|e| err!("QEMU did not report the disk's size: {e}"))?;
+        nodes
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["node-name"].as_str() == Some(ids::DISK)))
+            .and_then(|node| node["image"]["virtual-size"].as_u64())
+            .ok_or_else(|| err!("QEMU did not report the disk's size"))
     }
 
     fn pause(&mut self) -> Result<Option<String>> {
@@ -332,13 +454,20 @@ impl Supervisor {
         }
     }
 
+    fn mark_running(&mut self) {
+        if self.state != State::Running {
+            self.resumed = Instant::now();
+            self.state = State::Running;
+        }
+        self.trouble = None;
+    }
+
     fn resume(&mut self) -> Result<Option<String>> {
         match self.state {
             State::Running => Ok(None),
             State::Paused => {
                 self.command("cont", json!({}))?;
-                self.state = State::Running;
-                self.trouble = None;
+                self.mark_running();
                 Ok(self.sync_clock())
             }
             other => Err(err!("cannot resume while the virtual machine is {}", other.word())),
@@ -375,11 +504,28 @@ impl Supervisor {
         if let Err(why) = saved {
             // Nothing was committed: put the guest back the way it was.
             let _ = fs::remove_file(&partial);
-            if previous == State::Running {
-                let _ = self.qmp.execute("cont", None);
-            }
             self.state = previous;
-            return Err(err!("the virtual machine's state could not be saved, so it keeps running: {why}"));
+            if previous == State::Running {
+                match self.qmp.execute("cont", None) {
+                    Ok(_) => {
+                        self.mark_running();
+                        return Err(err!("the virtual machine's state could not be saved, so it keeps running: {why}"));
+                    }
+                    Err(e) => {
+                        let state = self.refresh_state();
+                        return Err(err!(
+                            "the virtual machine's state could not be saved ({why}), and continuing it failed ({e}). \
+                             It is {}.",
+                            state.word()
+                        ));
+                    }
+                }
+            }
+            let state = self.refresh_state();
+            return Err(err!(
+                "the virtual machine's state could not be saved, so the guest is {}: {why}",
+                state.word()
+            ));
         }
 
         // The state is safely on disk; the guest must not run any further.
@@ -388,6 +534,16 @@ impl Supervisor {
         let _ = wait_with_limit(&mut self.qemu.0, Duration::from_secs(10));
         log("suspended to disk");
         Ok(None)
+    }
+
+    /// Asks QEMU what the guest is doing and records that as the state.
+    fn refresh_state(&mut self) -> State {
+        match self.qmp.execute("query-status", None) {
+            Ok(status) if status["status"].as_str() == Some("running") => self.state = State::Running,
+            Ok(_) => self.state = State::Paused,
+            Err(_) => {}
+        }
+        self.state
     }
 
     /// Makes a completely written state file the VM's saved state, durably.
@@ -400,7 +556,10 @@ impl Supervisor {
 
     fn shutdown(&mut self) -> Result<Option<String>> {
         match self.state {
-            State::Paused => self.command("cont", json!({}))?,
+            State::Paused => {
+                self.command("cont", json!({}))?;
+                self.mark_running();
+            }
             State::Running | State::Stopping => {}
             other => return Err(err!("cannot shut down while the virtual machine is {}", other.word())),
         }
@@ -425,13 +584,30 @@ impl Supervisor {
         }
     }
 
+    fn force_restart(&mut self) -> Result<Option<String>> {
+        self.command("system_reset", json!({}))?;
+        self.expect_disc_prompt();
+        Ok(None)
+    }
+
     fn restart(&mut self) -> Result<Option<String>> {
+        let was_paused = self.state == State::Paused;
         match self.state {
-            State::Paused => self.command("cont", json!({}))?,
+            State::Paused => {
+                self.command("cont", json!({}))?;
+                self.mark_running();
+            }
             State::Running => {}
             other => return Err(err!("cannot restart while the virtual machine is {}", other.word())),
         }
-        self.state = State::Running;
+        if self.config.system().is_windows() {
+            // Ctrl+Alt+Delete only brings up a menu there.
+            let asked = self.agent.restart_guest(&mut self.qmp);
+            if asked.is_err() && was_paused {
+                self.pause()?;
+            }
+            return asked.map(|()| None).map_err(|why| err!("{why}"));
+        }
         // Ctrl+Alt+Delete: Linux guests reboot cleanly on it.
         let keys: Vec<_> =
             ["ctrl", "alt", "delete"].iter().map(|key| json!({ "type": "qcode", "data": key })).collect();
@@ -446,6 +622,14 @@ impl Supervisor {
         if !matches!(self.state, State::Running | State::Paused) {
             return;
         }
+        if self.state == State::Paused {
+            // A paused guest comes no closer to the prompt.
+            self.disc_prompt_until = self.disc_prompt_until.map(|until| until + POLL_INTERVAL);
+        }
+        self.disc_prompt_until.take_if(|until| Instant::now() >= *until);
+        if self.disc_prompt_until.is_some() && self.state == State::Running {
+            let _ = self.qmp.execute("send-key", Some(json!({ "keys": [{ "type": "qcode", "data": "ret" }] })));
+        }
         // The agent starts late in the guest's boot and can stop at any time; look every few seconds.
         if self.agent_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
             self.agent_seen = self.state == State::Running && agent::agent_is_listening(&mut self.qmp);
@@ -453,10 +637,7 @@ impl Supervisor {
         }
         let Ok(status) = self.qmp.execute("query-status", None) else { return };
         match status["status"].as_str() {
-            Some("running") => {
-                self.state = State::Running;
-                self.trouble = None;
-            }
+            Some("running") => self.mark_running(),
             Some("paused") => self.state = State::Paused,
             Some(other) => {
                 // QEMU stopped the guest itself, e.g. "io-error" when the host disk is full.
@@ -574,6 +755,18 @@ fn start_share_daemons(env: &Env, folder: &Folder, config: &Config, sockets: &So
         }
     }
     Ok(daemons)
+}
+
+fn start_tpm(env: &Env, folder: &Folder, sockets: &Sockets) -> Result<KillOnDrop> {
+    let swtpm = env.require(tpm::PROGRAM)?;
+    let log_path = folder.log_dir().join("tpm.log");
+    start_fresh_log(&log_path);
+    tpm::start(&swtpm, &folder.tpm_dir(), &sockets.tpm(), &log_path).map_err(|failure| match failure {
+        DaemonFailure::CannotRun(e) => err!("cannot run {}: {e}", swtpm.display()),
+        DaemonFailure::DidNotStart => {
+            with_log(err!("the security chip (TPM) a Windows guest needs could not be set up"), &log_path)
+        }
+    })
 }
 
 /// Settings for saving to and loading from a file: guest memory at fixed file

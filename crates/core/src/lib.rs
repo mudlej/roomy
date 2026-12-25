@@ -11,6 +11,7 @@ pub mod host;
 pub mod images;
 pub mod launcher;
 pub mod library;
+pub mod preferences;
 pub mod process;
 pub mod qemu;
 pub mod qmp;
@@ -21,6 +22,8 @@ pub mod supervisor;
 #[cfg(test)]
 mod test_support;
 mod time;
+pub mod tpm;
+pub mod usage;
 pub mod vm;
 
 /// Oldest QEMU roomy supports. Suspend-to-disk with the clipboard device

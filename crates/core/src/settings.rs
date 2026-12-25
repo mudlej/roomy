@@ -33,6 +33,8 @@ pub struct Changes {
     pub network: Option<bool>,
     pub clipboard: Option<bool>,
     pub microphone: Option<bool>,
+    /// Whether to keep a picture of the guest's screen for the list of VMs.
+    pub thumbnail: Option<bool>,
     /// The new complete list of shared folders.
     pub shared_folders: Option<Vec<SharedFolder>>,
     /// The new complete list of forwarded ports.
@@ -100,6 +102,7 @@ pub fn apply(env: &Env, folder: &Folder, changes: &Changes) -> Result<Vec<Applie
         done("clipboard sharing", Applies::Now, None);
     }
     set!(config.features.microphone, &changes.microphone, "microphone", Applies::Now);
+    set!(config.thumbnail, &changes.thumbnail, "picture in the list", Applies::Now);
     let network_changed = changes.network.is_some_and(|on| on != config.features.network);
     if let Some(on) = changes.network.filter(|_| network_changed) {
         config.features.network = on;
@@ -132,7 +135,7 @@ pub fn apply(env: &Env, folder: &Folder, changes: &Changes) -> Result<Vec<Applie
         control::request(env, folder, Request::SetNetwork { on: config.features.network })?;
     }
     if let Some(size_gb) = grow_to {
-        let note = "The guest still has to grow its partition and file system to use the new space.";
+        let note = config.system().after_growing_disk();
         if running {
             control::request(env, folder, Request::GrowDisk { size_gb })?;
         } else {
@@ -143,6 +146,9 @@ pub fn apply(env: &Env, folder: &Folder, changes: &Changes) -> Result<Vec<Applie
         done("disk size", Applies::Now, Some(note));
     }
     folder.save(&config)?;
+    if !config.thumbnail {
+        let _ = std::fs::remove_file(folder.thumbnail());
+    }
     Ok(applied)
 }
 

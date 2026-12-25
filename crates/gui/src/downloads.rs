@@ -1,8 +1,8 @@
-//! The "Download a System" window: the systems roomy can fetch, one family (Linux, BSD) at a
-//! time, each with its editions.
+//! The "Download a System" window: the systems roomy can fetch, and those whose download pages it
+//! only opens, one family (Linux, BSD, Windows) at a time, each with its editions.
 //!
 //! Downloads belong to [`Shared`], which lives as long as the program, so closing the window does
-//! not stop them; opening it again shows how they are going.
+//! not stop them. Opening it again shows how they are going.
 
 use crate::Context;
 use adw::prelude::*;
@@ -36,7 +36,7 @@ pub struct Shared {
     lookups: RefCell<HashMap<Key, Lookup>>,
     downloads: RefCell<HashMap<Key, Download>>,
     fetch: RefCell<Option<Arc<Remembering<Curl>>>>,
-    /// Each distribution's screenshot, once it is on disk; a distribution without one never appears.
+    /// Each distribution's screenshot, once it is on disk. A distribution without one never appears.
     screenshots: RefCell<HashMap<&'static str, PathBuf>>,
 }
 
@@ -55,7 +55,7 @@ pub fn fetch_screenshots(context: &Rc<Context>) {
 }
 
 impl Shared {
-    /// What reads the projects' lists; one for the whole program, so each list is read once.
+    /// What reads the projects' lists. One for the whole program, so each list is read once.
     fn fetch(&self, context: &Context) -> roomy_core::Result<Arc<Remembering<Curl>>> {
         if let Some(fetch) = self.fetch.borrow().as_ref() {
             return Ok(fetch.clone());
@@ -96,6 +96,7 @@ const LOGOS: &[(&str, &[u8])] = &[
     ("ubuntu", include_bytes!("../data/logos/ubuntu.png")),
     ("vanillaos", include_bytes!("../data/logos/vanillaos.png")),
     ("voidlinux", include_bytes!("../data/logos/voidlinux.png")),
+    ("windows", include_bytes!("../data/logos/windows.png")),
     ("zorin", include_bytes!("../data/logos/zorin.png")),
 ];
 
@@ -106,13 +107,13 @@ const DARK_LOGOS: &[(&str, &[u8])] = &[
     ("vanillaos", include_bytes!("../data/logos/vanillaos-dark.png")),
 ];
 
-fn logo_texture(id: &str, dark: bool) -> Option<gdk::Texture> {
+pub fn logo_texture(id: &str, dark: bool) -> Option<gdk::Texture> {
     let find = |table: &[(&str, &'static [u8])]| table.iter().find(|(name, _)| *name == id).map(|(_, bytes)| *bytes);
     let bytes = dark.then(|| find(DARK_LOGOS)).flatten().or_else(|| find(LOGOS))?;
     gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)).ok()
 }
 
-/// A distribution's logo at `size` pixels, following the light or dark style; a generic icon for one without.
+/// A distribution's logo at `size` pixels, following the light or dark style. A generic icon for one without.
 fn logo(id: &'static str, size: i32) -> gtk::Image {
     let style = adw::StyleManager::default();
     let image = match logo_texture(id, style.is_dark()) {
@@ -190,7 +191,7 @@ pub struct Catalog {
     split: adw::NavigationSplitView,
     list: gtk::ListBox,
     family: Cell<Family>,
-    /// The button that lists each family; none in a window that is for one family only.
+    /// The button that lists each family. None in a window that is for one family only.
     families: Vec<(Family, gtk::ToggleButton)>,
     sidebar: Vec<SidebarRow>,
     content: adw::NavigationPage,
@@ -220,7 +221,7 @@ fn family_switch(shown: Family) -> (gtk::Box, Vec<(Family, gtk::ToggleButton)>) 
 }
 
 /// Opens the window. It lists the systems of the family `only`, or without one those of every
-/// family, a switch choosing which. A downloaded image's last button is labelled `use_label`;
+/// family, a switch choosing which. A downloaded image's last button is labelled `use_label`.
 /// pressing it closes the window and calls `on_use` with the image and the guest system it holds.
 pub fn show(
     context: &Rc<Context>,
@@ -329,7 +330,7 @@ pub fn show(
         }));
     }
 
-    // Each window keeps itself until it is closed; everything else holds it weakly.
+    // Each window keeps itself until it is closed. Everything else holds it weakly.
     let keep = RefCell::new(Some(catalog.clone()));
     catalog.window.connect_close_request(move |_| {
         keep.take();
@@ -452,7 +453,7 @@ impl Catalog {
         head.append(&website);
         column.append(&head);
 
-        // Hidden until the screenshot is there; a distribution without one shows none.
+        // Hidden until the screenshot is there. A distribution without one shows none.
         let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).build();
         let frame = gtk::AspectFrame::new(0.5, 0.5, 16.0 / 9.0, false);
         frame.set_child(Some(&picture));
@@ -510,6 +511,7 @@ impl Catalog {
         let size = dim("");
         size.set_wrap(false);
         size.set_xalign(1.0);
+        size.set_margin_end(6);
         let spinner = gtk::Spinner::builder().spinning(true).build();
         let progress = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(150).build();
         let button = |label: &str| gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
@@ -696,7 +698,7 @@ impl Catalog {
                 Progress::Stopped => {
                     row.download.set_label("Resume");
                     visible.push(row.download.upcast_ref());
-                    "Stopped; it carries on where it left off".to_owned()
+                    "Stopped. It carries on where it left off".to_owned()
                 }
                 Progress::Failed(why) => {
                     row.download.set_label("Try Again");

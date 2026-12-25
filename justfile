@@ -138,6 +138,10 @@ lab-distro:
 lab-freebsd:
     @cd "{{ root }}" && python3 lab/freebsd_check.py
 
+# A Windows 11 guest installed and checked in the window, about an hour; the first run downloads Windows (8 GB).
+lab-windows:
+    @cd "{{ root }}" && python3 lab/windows_check.py
+
 # Which graphics card pairing shows a GPU-accelerated VM correctly.
 lab-gpu:
     @cd "{{ root }}" && python3 lab/gpu_check.py

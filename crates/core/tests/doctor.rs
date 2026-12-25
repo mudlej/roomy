@@ -32,6 +32,7 @@ fn a_bare_host_fails_cleanly_and_says_what_to_do() {
             ("firmware", Status::Skipped),
             ("shared-folders", Status::Skipped),
             ("gpu", Status::Skipped),
+            ("windows", Status::Skipped),
             ("downloads", Status::Warning),
         ]
     );
@@ -46,9 +47,16 @@ fn a_healthy_host_passes_every_trial() {
     let host = FakeHost::healthy("ok");
     let report = doctor::run(&host.env());
     let text = report.to_text();
-    for id in ["cpu", "qemu", "qemu-img", "vm-start", "devices", "firmware", "shared-folders", "gpu", "downloads"] {
+    for id in
+        ["cpu", "qemu", "qemu-img", "vm-start", "devices", "firmware", "shared-folders", "gpu", "windows", "downloads"]
+    {
         assert_eq!(check(&report, id).status, Status::Ok, "{id} in:\n{text}");
     }
+    assert_eq!(
+        check(&report, "windows").summary,
+        "a security chip (TPM 2.0) works, and Secure Boot is available but starts switched off, as this system's \
+         firmware comes without keys"
+    );
     assert!(text.contains("System:       Test Linux\n"), "{text}");
     assert!(text.contains("Kernel:       7.2.10-test\n"), "{text}");
     assert!(text.contains("QEMU:         11.1.3 ("), "{text}");
@@ -135,7 +143,7 @@ fn when_no_vm_can_start_the_remaining_trials_are_skipped() {
     let start = check(&report, "vm-start");
     assert_eq!(start.status, Status::Failed);
     assert!(start.fix.as_deref().unwrap().contains("KVM access check"));
-    for id in ["devices", "firmware", "shared-folders", "gpu"] {
+    for id in ["devices", "firmware", "shared-folders", "gpu", "windows"] {
         assert_eq!(check(&report, id).status, Status::Skipped, "{id}");
     }
 }
@@ -148,6 +156,26 @@ fn software_emulation_does_not_count_as_a_working_vm() {
     let start = check(&report, "vm-start");
     assert_eq!(start.status, Status::Failed);
     assert_eq!(start.summary, "QEMU started, but without hardware acceleration");
+}
+
+#[test]
+fn windows_guests_are_optional_and_an_old_qemu_is_named_for_their_clipboard() {
+    let host = FakeHost::healthy("win");
+    host.configure_qemu(r#"{"version": "10.1.2"}"#);
+    let summary = check(&doctor::run(&host.env()), "windows").summary.clone();
+    assert!(summary.ends_with(". Copy and paste with a Windows guest needs QEMU 10.1.3 or newer"), "{summary}");
+
+    fs::remove_file(host.base.join("bin/swtpm")).unwrap();
+    let report = doctor::run(&host.env());
+    let windows = check(&report, "windows");
+    assert_eq!(
+        (windows.status, windows.summary.as_str()),
+        (Status::Warning, "swtpm is not installed. Windows guests are unavailable")
+    );
+    assert!(windows.setup_helps);
+    fs::remove_file(host.base.join("root/usr/share/qemu/firmware/50-edk2-ovmf-x86_64-secure-4m.json")).unwrap();
+    let summary = check(&doctor::run(&host.env()), "windows").summary.clone();
+    assert_eq!(summary, "no UEFI firmware with Secure Boot was found. Windows guests are unavailable");
 }
 
 #[test]

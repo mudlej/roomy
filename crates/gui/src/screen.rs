@@ -1,6 +1,6 @@
 //! The widget that shows a guest's screen.
 //!
-//! It only draws a picture and reports its own size; what the picture is
+//! It only draws a picture and reports its own size. What the picture is
 //! and what happens with input is decided by the VM window.
 
 use gtk::prelude::*;

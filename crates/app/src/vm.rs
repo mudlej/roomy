@@ -220,6 +220,7 @@ fn set(args: &[String]) -> Result<String> {
             "--network" => changes.network = Some(switch(flag, &value)?),
             "--clipboard" => changes.clipboard = Some(switch(flag, &value)?),
             "--microphone" => changes.microphone = Some(switch(flag, &value)?),
+            "--thumbnail" => changes.thumbnail = Some(switch(flag, &value)?),
             "--share" => {
                 let share = parse_share(&value)?;
                 shares.retain(|existing| existing.name != share.name);
