@@ -320,7 +320,13 @@ impl Drop for Display {
     fn drop(&mut self) {
         // Our own disconnect is not news.
         self.closing.store(true, Ordering::SeqCst);
-        self.main_loop.quit();
+        // Asked from inside the loop: a quit that arrives before the loop starts would be forgotten.
+        let main_loop = self.main_loop.clone();
+        glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+            main_loop.quit();
+            glib::ControlFlow::Break
+        })
+        .attach(Some(&self.main_loop.context()));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

@@ -29,8 +29,7 @@ impl MockQemu {
         unsafe {
             command.pre_exec(move || {
                 // A socket that already is descriptor 3 would close when the program starts: keep it open.
-                let handed =
-                    if theirs_fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(theirs_fd, 3) };
+                let handed = if theirs_fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(theirs_fd, 3) };
                 if handed < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
             });
         }
