@@ -202,6 +202,100 @@ fn a_guest_is_only_given_what_its_system_can_use() {
 }
 
 #[test]
+fn a_windows_guest_gets_a_security_chip_secure_firmware_and_parts_it_has_drivers_for() {
+    use roomy_core::settings::{self, Changes};
+    let host = FakeHost::healthy("windows");
+    let env = host.env();
+    let disc = host.base.join("windows.iso");
+    fs::write(&disc, "disc").unwrap();
+    let windows = |name: &str| NewVm { os: "windows".to_owned(), install_image: Some(disc.clone()), ..new_vm(name) };
+
+    let folder = create(&host, windows("win"));
+    let running = boot(&host, &folder);
+    let start = host.qemu_log().into_iter().find(|line| line.starts_with("start ")).unwrap();
+    for part in [
+        "OVMF_CODE.secboot.4m.fd",
+        "smm=on,hpet=off",
+        "driver=cfi.pflash01,property=secure,value=on",
+        "-rtc base=localtime,driftfix=slew",
+        "-device tpm-crb,tpmdev=tpm0",
+        "-device ide-hd,drive=disk0,bus=ide.0,bootindex=1",
+        "-device ide-cd,drive=install0,bus=ide.1,bootindex=2",
+        "-device e1000e,netdev=net0,id=nic0",
+    ] {
+        assert!(start.contains(part), "no '{part}' in: {start}");
+    }
+    assert!(folder.tpm_dir().join("tpm2-00.permall").is_file(), "the chip's contents are kept in the VM's folder");
+
+    // Windows' installation disc only starts when a key is pressed. roomy presses it while the disk is empty.
+    wait_for("repeated key presses for the disc", || {
+        qmp_commands(&host).iter().filter(|command| *command == "send-key").count() >= 3
+    });
+    assert!(host.qemu_log().iter().any(|line| line.contains(r#"qmp send-key {"keys": [{"data": "ret""#)));
+
+    // A paused guest gets no key presses, and stays paused when a restart is refused.
+    control::request(&env, &folder, Request::Pause).unwrap();
+    let presses = || qmp_commands(&host).iter().filter(|command| *command == "send-key").count();
+    let before = presses();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(presses(), before);
+    control::request(&env, &folder, Request::Restart).unwrap_err();
+    assert_eq!(control::status(&env, &folder), State::Paused);
+    control::request(&env, &folder, Request::Resume).unwrap();
+    wait_for("key presses again", || presses() > before);
+
+    // Ctrl+Alt+Delete does not restart Windows: its agent is asked, and without one the user is told.
+    let refused = control::request(&env, &folder, Request::Restart).unwrap_err();
+    assert!(refused.message().contains("see Guest Setup"), "{refused}");
+    host.configure_qemu(r#"{"agent": true}"#);
+    control::request(&env, &folder, Request::Restart).unwrap();
+    assert!(host.qemu_log().iter().any(|line| line.starts_with("agent ") && line.contains(r#""mode":"reboot""#)));
+    control::request(&env, &folder, Request::ForceOff).unwrap();
+    running.join().unwrap();
+
+    let change = |folder: &Folder, os: &str| {
+        settings::apply(&env, folder, &Changes { os: Some(os.into()), ..Changes::default() }).unwrap_err()
+    };
+    let other = create(&host, new_vm("arch"));
+    for refused in [change(&folder, "linux"), change(&other, "windows")] {
+        assert!(refused.message().starts_with("the guest system cannot be changed to or from Windows"), "{refused}");
+    }
+
+    fs::remove_file(host.base.join("bin/swtpm")).unwrap();
+    let without = vm::create(&env, &host.base.join("vms"), windows("later")).unwrap_err();
+    assert_eq!(without.message(), "swtpm is not installed (run: roomy setup)");
+    create(&host, new_vm("arch needs none"));
+
+    let library = host.base.join("library.toml");
+    assert!(roomy_core::library::delete(&env, &library, &folder).unwrap().is_empty());
+    assert!(!folder.dir().exists(), "the security chip goes with its VM");
+}
+
+#[test]
+fn deleting_a_windows_machine_keeps_other_files_in_its_security_chip_folder() {
+    use roomy_core::library;
+    let host = FakeHost::healthy("tpmdelete");
+    let env = host.env();
+    let disc = host.base.join("windows.iso");
+    fs::write(&disc, "disc").unwrap();
+    let folder = create(&host, NewVm { os: "windows".into(), install_image: Some(disc), ..new_vm("win") });
+    let tpm = folder.tpm_dir();
+    fs::create_dir_all(&tpm).unwrap();
+    for name in roomy_core::tpm::STATE_FILES {
+        fs::write(tpm.join(name), "state").unwrap();
+    }
+    fs::write(tpm.join("backup.txt"), "mine").unwrap();
+
+    let left = library::delete(&env, &host.base.join("library.toml"), &folder).unwrap();
+    assert!(tpm.join("backup.txt").is_file(), "the user's backup stays");
+    for name in roomy_core::tpm::STATE_FILES {
+        assert!(!tpm.join(name).exists(), "{name} was removed");
+    }
+    assert!(!folder.dir().join("disk.qcow2").exists() && !folder.config_path().exists());
+    assert_eq!(left, [tpm]);
+}
+
+#[test]
 fn pause_resume_and_graceful_shutdown() {
     let host = FakeHost::healthy("life");
     let env = host.env();
@@ -219,7 +313,7 @@ fn pause_resume_and_graceful_shutdown() {
     assert_eq!(control::request(&env, &folder, Request::Shutdown).unwrap().state, State::Stopping);
     running.join().unwrap();
     assert_eq!(control::status(&env, &folder), State::Off);
-    assert_eq!(qmp_commands(&host), ["cont", "stop", "cont", "system_powerdown"]);
+    assert_eq!(qmp_commands(&host), ["qom-set", "cont", "stop", "cont", "system_powerdown"]);
     assert!(!control::runtime_dir(&env, &folder).exists(), "sockets are cleaned up");
     assert!(control::request(&env, &folder, Request::Pause).unwrap_err().message().contains("not running"));
 }
@@ -251,12 +345,14 @@ fn suspend_saves_to_disk_and_start_continues_exactly_once() {
     assert_eq!(
         qmp_commands(&host),
         [
+            "qom-set",
             "cont",
             "stop",
             "migrate-set-capabilities",
             "migrate-set-parameters",
             "migrate",
             "quit",
+            "qom-set",
             "migrate-set-capabilities",
             "migrate-set-parameters",
             "migrate-incoming",
@@ -267,6 +363,57 @@ fn suspend_saves_to_disk_and_start_continues_exactly_once() {
     assert_eq!(control::request(&env, &folder, Request::ForceOff).unwrap().state, State::Off);
     restored.join().unwrap();
     assert_eq!(control::status(&env, &folder), State::Off);
+}
+
+#[test]
+fn a_failed_suspend_reports_the_state_the_guest_is_really_in() {
+    let host = FakeHost::healthy("suspendstate");
+    let env = host.env();
+
+    // A guest that was paused stays paused, and the error says so.
+    let paused = create(&host, new_vm("paused"));
+    let running = boot(&host, &paused);
+    control::request(&env, &paused, Request::Pause).unwrap();
+    host.configure_qemu(r#"{"migrate_fail": "No space left on device"}"#);
+    let error = control::request(&env, &paused, Request::Suspend).unwrap_err();
+    assert!(error.message().contains("paused") && !error.message().contains("keeps running"), "{error}");
+    assert_eq!(control::status(&env, &paused), State::Paused);
+    control::request(&env, &paused, Request::ForceOff).unwrap();
+    running.join().unwrap();
+
+    // A running guest that cannot be continued is reported as paused, with the reason.
+    host.configure_qemu("{}");
+    let stuck = create(&host, new_vm("stuck"));
+    let running = boot(&host, &stuck);
+    host.configure_qemu(r#"{"migrate_fail": "No space left on device", "cont_fail": "cont refused"}"#);
+    let error = control::request(&env, &stuck, Request::Suspend).unwrap_err();
+    assert!(
+        error.message().contains("No space left on device")
+            && error.message().contains("continuing it failed")
+            && error.message().contains("cont refused")
+            && error.message().contains("paused"),
+        "{error}"
+    );
+    assert_eq!(control::status(&env, &stuck), State::Paused);
+    host.configure_qemu("{}");
+    control::request(&env, &stuck, Request::ForceOff).unwrap();
+    running.join().unwrap();
+
+    // If stopping the guest failed too, QEMU is asked before saying what state it is in.
+    let failed_stop = create(&host, new_vm("stopfailed"));
+    let running = boot(&host, &failed_stop);
+    host.configure_qemu(r#"{"stop_fail": "stop refused", "cont_fail": "cont refused"}"#);
+    let error = control::request(&env, &failed_stop, Request::Suspend).unwrap_err();
+    assert!(
+        error.message().contains("stop refused")
+            && error.message().contains("continuing it failed")
+            && error.message().contains("running"),
+        "{error}"
+    );
+    assert_eq!(control::status(&env, &failed_stop), State::Running);
+    host.configure_qemu("{}");
+    control::request(&env, &failed_stop, Request::ForceOff).unwrap();
+    running.join().unwrap();
 }
 
 #[test]
@@ -325,7 +472,7 @@ fn suspend_is_refused_with_gpu_acceleration_and_says_why() {
     let error = control::request(&env, &folder, Request::Suspend).unwrap_err();
     assert!(error.message().starts_with("Suspend is not available while GPU acceleration is on"), "{error}");
     assert_eq!(control::status(&env, &folder), State::Running);
-    assert_eq!(qmp_commands(&host), ["cont"], "the guest was never even stopped");
+    assert_eq!(qmp_commands(&host), ["qom-set", "cont"], "the guest was never even stopped");
     control::request(&env, &folder, Request::ForceOff).unwrap();
     running.join().unwrap();
 }
@@ -338,8 +485,8 @@ fn the_network_switch_is_applied_before_the_guest_runs() {
     let folder = create(&host, new);
     let running = boot(&host, &folder);
     let log = host.qemu_log();
-    assert_eq!(log[1], r#"qmp set_link {"name": "nic0", "up": false}"#);
-    assert!(log[2].starts_with("qmp cont"));
+    assert_eq!(log[2], r#"qmp set_link {"name": "nic0", "up": false}"#);
+    assert!(log[3].starts_with("qmp cont"));
     control::request(&host.env(), &folder, Request::ForceOff).unwrap();
     running.join().unwrap();
 }
@@ -507,8 +654,95 @@ fn a_stop_signal_shuts_the_guest_down_gracefully() {
     let running = boot(&host, &folder);
     running.stop.store(true, Ordering::Relaxed);
     running.join().unwrap();
-    assert_eq!(qmp_commands(&host), ["cont", "system_powerdown"]);
+    assert_eq!(qmp_commands(&host), ["qom-set", "cont", "system_powerdown"]);
     assert_eq!(control::status(&host.env(), &folder), State::Off);
+}
+
+#[test]
+fn a_running_vm_reports_its_usage() {
+    use roomy_core::usage::GuestMemory;
+
+    let host = FakeHost::healthy("usage");
+    let env = host.env();
+    let folder = create(&host, new_vm("vm"));
+    let running = boot(&host, &folder);
+    assert_eq!(
+        host.qemu_log()[1],
+        r#"qmp qom-set {"path": "/machine/peripheral/balloon0", "property": "guest-stats-polling-interval", "value": 2}"#
+    );
+
+    let first = control::send(&env, &folder, Request::Usage).unwrap();
+    assert!(first.ok && first.state == State::Running);
+    let sample = first.usage.expect("the usage request carries a sample");
+    assert_eq!(sample.cpus, 2);
+    assert_eq!(sample.memory, Some(GuestMemory { total: 3 * 1024 * 1024 * 1024, available: 2 * 1024 * 1024 * 1024 }));
+    assert_eq!((sample.disk_read, sample.disk_written), (111_111, 222_222));
+    assert!(sample.memory_held > 0);
+
+    std::thread::sleep(Duration::from_millis(50));
+    let second = control::send(&env, &folder, Request::Usage).unwrap().usage.unwrap();
+    assert!(second.at_ms > sample.at_ms);
+
+    control::request(&env, &folder, Request::ForceOff).unwrap();
+    running.join().unwrap();
+}
+
+#[test]
+fn a_late_usage_reply_does_not_interfere_with_pause() {
+    let host = FakeHost::healthy("usage-delay");
+    let env = host.env();
+    let folder = create(&host, new_vm("vm"));
+    host.configure_qemu(r#"{"usage_delay": 1.5}"#);
+    let running = boot(&host, &folder);
+
+    let reply = control::send(&env, &folder, Request::Usage).unwrap();
+    assert!(reply.ok && reply.usage.is_none());
+    assert_eq!(reply.state, State::Running);
+    assert_eq!(control::request(&env, &folder, Request::Pause).unwrap().state, State::Paused);
+    host.configure_qemu("{}");
+    let paused = control::request(&env, &folder, Request::Usage).unwrap();
+    assert_eq!(paused.state, State::Paused);
+    assert_eq!(paused.usage.unwrap().disk_read, 111_111);
+
+    control::request(&env, &folder, Request::ForceOff).unwrap();
+    running.join().unwrap();
+}
+
+#[test]
+fn growing_a_disk_checks_the_size_qemu_has_before_resizing() {
+    let host = FakeHost::healthy("grow");
+    let env = host.env();
+    let folder = create(&host, new_vm("vm"));
+    let running = boot(&host, &folder);
+    let resizes = || qmp_commands(&host).iter().filter(|command| *command == "block_resize").count();
+
+    assert_eq!(control::request(&env, &folder, Request::GrowDisk { size_gb: 40 }).unwrap().state, State::Running);
+    assert_eq!(resizes(), 1);
+    assert!(control::request(&env, &folder, Request::GrowDisk { size_gb: 40 }).unwrap().ok);
+    assert_eq!(resizes(), 1, "a request for the size it already has does nothing");
+    let error = control::request(&env, &folder, Request::GrowDisk { size_gb: 30 }).unwrap_err();
+    assert!(error.message().contains("already 40 GB") && error.message().contains("cannot be made smaller"), "{error}");
+    assert_eq!(control::status(&env, &folder), State::Running);
+    assert_eq!(resizes(), 1, "QEMU was not asked to shrink");
+
+    control::request(&env, &folder, Request::ForceOff).unwrap();
+    running.join().unwrap();
+    let disk = folder.disk_path(&folder.load().unwrap());
+    assert_eq!(fs::read_to_string(disk).unwrap(), format!("qcow2 {}", 40u64 << 30));
+}
+
+#[test]
+fn an_off_vm_has_no_usage_to_report() {
+    let host = FakeHost::healthy("usage-off");
+    let env = host.env();
+    let folder = create(&host, new_vm("vm"));
+    let error = control::send(&env, &folder, Request::Usage).unwrap_err();
+    assert!(error.message().contains("not running"), "{error}");
+
+    let running = boot(&host, &folder);
+    control::request(&env, &folder, Request::ForceOff).unwrap();
+    running.join().unwrap();
+    assert!(control::send(&env, &folder, Request::Usage).is_err());
 }
 
 #[test]

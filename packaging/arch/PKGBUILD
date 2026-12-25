@@ -6,7 +6,8 @@ pkgdesc="Simple, reliable virtual machines on KVM and QEMU"
 arch=('x86_64')
 license=('GPL-3.0-or-later')
 depends=('qemu-desktop' 'qemu-img' 'virtiofsd' 'edk2-ovmf' 'gtk4' 'libadwaita' 'curl')
-optdepends=('libpulse: sound and microphone')
+optdepends=('libpulse: sound and microphone'
+            'swtpm: Windows guests')
 makedepends=('cargo' 'pkgconf')
 options=('!debug')
 

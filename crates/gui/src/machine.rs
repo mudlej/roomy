@@ -1,8 +1,8 @@
 //! One VM's window: its screen, keyboard and pointer, and its power controls.
 //!
 //! The window never talks to QEMU itself. Power actions go to the VM's
-//! supervisor (which can take a while, so never on the window's thread);
-//! the screen comes over a private display connection the supervisor hands out.
+//! supervisor (which can take a while, so never on the window's thread).
+//! The screen comes over a private display connection the supervisor hands out.
 
 use crate::Context;
 use crate::screen::Screen;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PAUSE_EXPLANATION: &str = "Pause freezes the virtual machine in memory. Resuming is instant, but a paused machine is lost if this computer powers off.";
-pub const SUSPEND_EXPLANATION: &str = "Suspend saves the virtual machine to disk and stops it. It survives a restart of this computer; Start continues exactly where it left off.";
+pub const SUSPEND_EXPLANATION: &str = "Suspend saves the virtual machine to disk and stops it. It survives a restart of this computer. Start continues exactly where it left off.";
 pub const SUSPEND_UNAVAILABLE_WITH_GPU: &str = "Suspend is not available while GPU acceleration is on, because an accelerated graphics card cannot be saved to disk. Use Pause instead, or turn GPU acceleration off (applies at next boot).";
 const FULLSCREEN_HINT: &str = "Press Ctrl+Alt+Enter to leave fullscreen";
 
@@ -60,7 +60,7 @@ pub struct Machine {
     /// The running guest draws on another graphics card than this window.
     other_card: Cell<bool>,
     pub guest_agent: Cell<bool>,
-    /// Sound through the desktop's sound server; `None` when its library is missing.
+    /// Sound through the desktop's sound server. `None` when its library is missing.
     sound: Option<Arc<PulseAudio>>,
     window: adw::ApplicationWindow,
     title: adw::WindowTitle,
@@ -73,10 +73,12 @@ pub struct Machine {
     pause_button: gtk::Button,
     suspend_button: gtk::Button,
     shutdown_button: gtk::Button,
+    /// The part of the menu that starts with Pause, which reads Resume while paused.
+    power_menu: gio::Menu,
     screen: Screen,
 
     state: Cell<State>,
-    /// What an action in flight is doing ("Starting…"); also blocks further actions.
+    /// What an action in flight is doing ("Starting…"). Also blocks further actions.
     activity: Cell<Option<&'static str>>,
     polling: Cell<bool>,
 
@@ -96,7 +98,16 @@ pub struct Machine {
     /// For roomy's own test runs: the guest pixel last pointed at on their behalf, and what the guest last copied.
     lab_pointed_at: Cell<Option<(u32, u32)>>,
     lab_guest_copied: RefCell<Option<String>>,
+    /// The text last fetched from a guest that does not announce its copies.
+    fetched_copy: RefCell<Option<String>>,
+    /// A clipboard poll to a Windows guest is waiting for its answer.
+    polling_copy: Cell<bool>,
+    /// Bumped when the clipboard's owner changes, so a stale reply is not published.
+    clipboard_turn: Cell<u64>,
     keys_down: RefCell<BTreeSet<u32>>,
+    /// While the next shortcut belongs to this computer: the keys pressed for it so far.
+    host_turn: RefCell<Option<BTreeSet<u32>>>,
+    host_turns: Cell<u64>,
     buttons_down: RefCell<Vec<Button>>,
     resize_generation: Cell<u64>,
 
@@ -133,6 +144,8 @@ impl Machine {
 
         let menu = gio::Menu::new();
         let power = gio::Menu::new();
+        power.append(Some("Pause"), Some("win.pause"));
+        power.append(Some("Suspend"), Some("win.suspend"));
         power.append(Some("Restart"), Some("win.restart"));
         power.append(Some("Send Ctrl+Alt+Delete"), Some("win.ctrl-alt-delete"));
         power.append(Some("Force Restart…"), Some("win.force-restart"));
@@ -199,6 +212,7 @@ impl Machine {
             pause_button,
             suspend_button,
             shutdown_button,
+            power_menu: power,
             screen,
             state: Cell::new(State::Off),
             activity: Cell::new(None),
@@ -216,7 +230,12 @@ impl Machine {
             last_pointer: Cell::new(None),
             lab_pointed_at: Cell::new(None),
             lab_guest_copied: RefCell::new(None),
+            fetched_copy: RefCell::new(None),
+            polling_copy: Cell::new(false),
+            clipboard_turn: Cell::new(0),
             keys_down: RefCell::new(BTreeSet::new()),
+            host_turn: RefCell::new(None),
+            host_turns: Cell::new(0),
             buttons_down: RefCell::new(Vec::new()),
             resize_generation: Cell::new(0),
             frames_drawn: Cell::new(0),
@@ -237,6 +256,7 @@ impl Machine {
             move || match weak.upgrade() {
                 Some(machine) => {
                     machine.poll();
+                    machine.fetch_unannounced_copy();
                     glib::ControlFlow::Continue
                 }
                 None => glib::ControlFlow::Break,
@@ -269,7 +289,7 @@ impl Machine {
             "waiting_for_next_boot": self.waiting.borrow().clone(),
             "other_graphics_card": self.other_card.get(),
             "guest_agent": self.guest_agent.get(),
-            "install_helpers": self.config.borrow().system().install_helpers,
+            "install_helpers": self.config.borrow().system().install_helpers.map(|install| install.text()),
             "pointer_absolute": self.pointer_absolute.get(),
             "pointed_at": self.lab_pointed_at.get(),
             "guest_copied": self.lab_guest_copied.borrow().clone(),
@@ -289,13 +309,7 @@ impl Machine {
                 this.request(Request::Resume, "Resuming…")
             }
         }));
-        self.pause_button.connect_clicked(on!(self, |this, _| {
-            if this.state.get() == State::Paused {
-                this.request(Request::Resume, "Resuming…")
-            } else {
-                this.request(Request::Pause, "Pausing…")
-            }
-        }));
+        self.pause_button.connect_clicked(on!(self, |this, _| this.pause_or_resume()));
         self.suspend_button.connect_clicked(on!(self, |this, _| this.request(Request::Suspend, "Suspending…")));
         self.shutdown_button.connect_clicked(on!(self, |this, _| this.request(Request::Shutdown, "Shutting down…")));
 
@@ -304,6 +318,8 @@ impl Machine {
             action.connect_activate(on!(self, |this, _, _| run(&this)));
             self.window.add_action(&action);
         };
+        add("pause", Box::new(|this| this.pause_or_resume()));
+        add("suspend", Box::new(|this| this.request(Request::Suspend, "Suspending…")));
         add("restart", Box::new(|this| this.request(Request::Restart, "Restarting…")));
         add(
             "settings",
@@ -383,6 +399,14 @@ impl Machine {
     /// Shows a short message at the bottom of the window.
     pub fn tell(&self, message: &str) {
         crate::toast(&self.toasts, message, 8);
+    }
+
+    fn pause_or_resume(self: &Rc<Self>) {
+        if self.state.get() == State::Paused {
+            self.request(Request::Resume, "Resuming…")
+        } else {
+            self.request(Request::Pause, "Pausing…")
+        }
     }
 
     /// Sends a power request to the VM's supervisor without blocking the window.
@@ -485,6 +509,10 @@ impl Machine {
             {
                 display.clipboard_offer(None);
             }
+            if !config.thumbnail {
+                let _ = std::fs::remove_file(self.folder.thumbnail());
+                self.thumbnail_saved.set(None);
+            }
             self.config.replace(config);
         }
         let booted = polled.running.as_ref().map(|running| running.config.features.gpu_acceleration);
@@ -523,7 +551,12 @@ impl Machine {
         }
         let steady = !busy && matches!(state, State::Running | State::Paused);
         self.pause_button.set_sensitive(steady);
-        self.pause_button.set_label(if state == State::Paused { "Resume" } else { "Pause" });
+        let label = if state == State::Paused { "Resume" } else { "Pause" };
+        if self.pause_button.label().as_deref() != Some(label) {
+            self.pause_button.set_label(label);
+            self.power_menu.remove(0);
+            self.power_menu.insert(0, Some(label), Some("win.pause"));
+        }
         let gpu = if alive { self.booted_with_gpu.get() } else { self.config.borrow().features.gpu_acceleration };
         let tip = if gpu { SUSPEND_UNAVAILABLE_WITH_GPU } else { SUSPEND_EXPLANATION };
         // Only when it changes: setting a tooltip again would close one that is showing.
@@ -533,6 +566,8 @@ impl Machine {
         self.suspend_button.set_sensitive(steady && !gpu);
         self.shutdown_button.set_sensitive(!busy && state == State::Running);
         for (name, enabled) in [
+            ("pause", steady),
+            ("suspend", steady && !gpu),
             ("restart", !busy && state == State::Running),
             ("ctrl-alt-delete", state == State::Running && self.display.borrow().is_some()),
             ("force-restart", !busy && alive),
@@ -548,7 +583,7 @@ impl Machine {
         let waiting = self.waiting.borrow();
         let (message, button) = if state == State::Paused && !busy {
             (
-                "Paused: frozen in memory. Resuming is instant; a paused machine is lost if this computer powers off."
+                "Paused: frozen in memory. Resuming is instant. A paused machine is lost if this computer powers off."
                     .to_owned(),
                 Some("Resume"),
             )
@@ -598,7 +633,7 @@ impl Machine {
         self.last_connect_attempt.set(Some(Instant::now()));
         let (env, folder) = (self.context.env.clone(), self.folder.clone());
         let (events_in, events) = async_channel::unbounded::<Event>();
-        // The clipboard is always connected; whether text actually crosses is decided per copy, so the
+        // The clipboard is always connected. Whether text actually crosses is decided per copy, so the
         // setting takes effect at once.
         let options = Options { audio: self.sound.clone().map(|sound| sound as Arc<dyn AudioHost>), clipboard: true };
         let weak = Rc::downgrade(self);
@@ -632,7 +667,7 @@ impl Machine {
                     }
                 }
                 Ok(Err(e)) => {
-                    // A VM that is just shutting down turns the window away once; that is not a problem.
+                    // A VM that is just shutting down turns the window away once. That is not a problem.
                     // The next look at its state either stops the attempts or leads to a second one.
                     this.connect_failures.set(this.connect_failures.get() + 1);
                     if this.connect_failures.get() >= 2 {
@@ -645,8 +680,11 @@ impl Machine {
     }
 
     /// Keeps a small picture of the screen in the VM's folder, which the library's list shows.
-    /// `at_least_every` spaces the saves out while the VM runs; `None` saves now.
+    /// `at_least_every` spaces the saves out while the VM runs. `None` saves now.
     fn save_thumbnail(&self, at_least_every: Option<Duration>) {
+        if !self.config.borrow().thumbnail {
+            return;
+        }
         let frame = self.frames_drawn.get();
         let due = match (self.thumbnail_saved.get(), at_least_every) {
             (Some((_, saved_frame)), _) if saved_frame == frame => false,
@@ -672,6 +710,7 @@ impl Machine {
         self.save_thumbnail(None);
         self.connect_failures.set(0);
         self.display_generation.set(self.display_generation.get() + 1);
+        self.polling_copy.set(false);
         self.display.replace(None);
         self.source.replace(Source::Nothing);
         self.canvas.replace(Canvas::default());
@@ -755,12 +794,8 @@ impl Machine {
                     self.config.borrow().features.clipboard && mimes.iter().any(|mime| mime == clipboard::TEXT);
                 if let (true, Some(display)) = (wanted, &*self.display.borrow()) {
                     display.clipboard_request(on!(self, |this, text| {
-                        // Our own copy of the guest's text: `offer_host_clipboard` will not send it back.
                         if let Ok(text) = text {
-                            this.window.clipboard().set_text(&text);
-                            if crate::lab::directory().is_some() {
-                                this.lab_guest_copied.replace(Some(text));
-                            }
+                            this.take_guest_copy(text);
                         }
                     }));
                 }
@@ -883,14 +918,23 @@ impl Machine {
 
     fn wire_input(self: &Rc<Self>) {
         // What is copied on this computer is offered to the guest while this window is in front.
-        self.window.clipboard().connect_changed(on!(self, |this, _| this.offer_host_clipboard()));
+        self.window.clipboard().connect_changed(on!(self, |this, _| {
+            if !this.clipboard_from_guest() {
+                this.clipboard_turn.set(this.clipboard_turn.get().wrapping_add(1));
+            }
+            this.offer_host_clipboard();
+        }));
         self.window.connect_is_active_notify(on!(self, |this, _| this.offer_host_clipboard()));
         self.screen.connect_resized(on!(self, |this, _, _| this.send_window_size()));
 
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed({
             let weak = Rc::downgrade(self);
-            move |_, key, keycode, modifiers| match weak.upgrade() {
+            move |controller, key, keycode, modifiers| match weak.upgrade() {
+                Some(this) if crate::hostkey::pressed(controller, this.context.host_key.get()) => {
+                    this.give_next_shortcut_to_host();
+                    glib::Propagation::Stop
+                }
                 Some(this) => this.key_pressed(key, keycode, modifiers),
                 None => glib::Propagation::Proceed,
             }
@@ -902,6 +946,7 @@ impl Machine {
         focus.connect_enter(on!(self, |this, _| this.capture_shortcuts(true)));
         focus.connect_leave(on!(self, |this, _| {
             this.release_everything();
+            this.host_turn.replace(None);
             this.capture_shortcuts(false);
         }));
         self.screen.add_controller(focus);
@@ -955,13 +1000,27 @@ impl Machine {
         self.screen.add_controller(scroll);
     }
 
+    fn clipboard_from_guest(&self) -> bool {
+        self.window
+            .clipboard()
+            .content()
+            .is_some_and(|content| self.context.guest_copy.borrow().as_ref() == Some(&content))
+    }
+
+    fn guest_copy_wanted(&self, generation: u64) -> bool {
+        self.display_generation.get() == generation
+            && self.config.borrow().features.clipboard
+            && (self.window.is_active() || crate::lab::directory().is_some())
+    }
+
     /// Offers this computer's clipboard text to the guest.
     fn offer_host_clipboard(self: &Rc<Self>) {
         let clipboard = self.window.clipboard();
-        // Text this window put there came from the guest; it is not sent back.
+        // A guest's own copy is sent neither back to it nor to another guest.
+        let from_a_guest = self.clipboard_from_guest();
         let wanted = self.config.borrow().features.clipboard
             && self.window.is_active()
-            && !clipboard.is_local()
+            && !from_a_guest
             && self.display.borrow().is_some();
         if !wanted {
             return;
@@ -976,6 +1035,51 @@ impl Machine {
         );
     }
 
+    /// Our own copy of the guest's text: `offer_host_clipboard` will not send it back.
+    fn take_guest_copy(&self, text: String) {
+        let copy = gdk::ContentProvider::for_value(&text.to_value());
+        // Noted first: setting it calls `offer_host_clipboard`.
+        self.context.guest_copy.replace(Some(copy.clone()));
+        let _ = self.window.clipboard().set_content(Some(&copy));
+        if crate::lab::directory().is_some() {
+            self.lab_guest_copied.replace(Some(text));
+        }
+    }
+
+    /// Windows' helper does not number its copies, and QEMU tells a window only about numbered ones.
+    /// QEMU still hands the text over when asked, so the window asks.
+    fn fetch_unannounced_copy(self: &Rc<Self>) {
+        if self.polling_copy.replace(true) {
+            return;
+        }
+        let config = self.config.borrow();
+        // A test run cannot count on this window being the one in front.
+        let in_front = self.window.is_active() || crate::lab::directory().is_some();
+        let wanted = config.system().is_windows() && config.features.clipboard && in_front;
+        let (true, Some(display)) = (wanted, &*self.display.borrow()) else {
+            self.polling_copy.set(false);
+            return;
+        };
+        let generation = self.display_generation.get();
+        let turn = self.clipboard_turn.get().wrapping_add(1);
+        self.clipboard_turn.set(turn);
+        display.clipboard_request(on!(self, |this, text| {
+            this.polling_copy.set(false);
+            if this.clipboard_turn.get() != turn || !this.guest_copy_wanted(generation) {
+                return;
+            }
+            match text.map(|text| text.replace("\r\n", "\n")) {
+                Ok(text) if this.fetched_copy.borrow().as_ref() != Some(&text) => {
+                    this.fetched_copy.replace(Some(text.clone()));
+                    this.take_guest_copy(text);
+                }
+                Ok(_) => {}
+                // This computer holds the clipboard, or nothing does: the next text from Windows is new, even if it reads the same.
+                Err(_) => drop(this.fetched_copy.take()),
+            }
+        }));
+    }
+
     /// While the guest's screen has the keyboard, desktop shortcuts such as
     /// Alt+Tab go to the guest. Clicking outside the screen gives them back.
     fn capture_shortcuts(&self, capture: bool) {
@@ -987,9 +1091,41 @@ impl Machine {
         }
     }
 
+    /// The next shortcut pressed goes to this computer's desktop instead of the guest. The guest
+    /// gets the keyboard back when those keys are let go, or after a few seconds without any.
+    fn give_next_shortcut_to_host(self: &Rc<Self>) {
+        if self.host_turn.borrow().is_some() {
+            return;
+        }
+        self.release_everything();
+        self.capture_shortcuts(false);
+        let turn = self.host_turns.get() + 1;
+        self.host_turns.set(turn);
+        self.host_turn.replace(Some(BTreeSet::new()));
+        crate::toast(&self.toasts, "The next shortcut goes to this computer", 2);
+        glib::timeout_add_local_once(
+            Duration::from_secs(5),
+            on!(self, |this| {
+                let unused = this.host_turn.borrow().as_ref().is_some_and(|held| held.is_empty());
+                if this.host_turns.get() == turn && unused {
+                    this.end_host_turn();
+                }
+            }),
+        );
+    }
+
+    fn end_host_turn(&self) {
+        if self.host_turn.take().is_some() && self.screen.has_focus() {
+            self.capture_shortcuts(true);
+        }
+    }
+
     fn key_pressed(self: &Rc<Self>, key: gdk::Key, keycode: u32, modifiers: gdk::ModifierType) -> glib::Propagation {
-        let ctrl_alt = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK;
-        if modifiers.contains(ctrl_alt) && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter) {
+        if let Some(held) = &mut *self.host_turn.borrow_mut() {
+            held.insert(keycode);
+            return glib::Propagation::Stop;
+        }
+        if crate::hostkey::full_screen(key, modifiers) {
             self.toggle_fullscreen();
             return glib::Propagation::Stop;
         }
@@ -1004,6 +1140,13 @@ impl Machine {
     }
 
     fn key_released(&self, keycode: u32) {
+        let shortcut_over = match &mut *self.host_turn.borrow_mut() {
+            Some(held) => held.remove(&keycode) && held.is_empty(),
+            None => false,
+        };
+        if shortcut_over {
+            self.end_host_turn();
+        }
         let Some(qnum) = keycode.checked_sub(8).and_then(keymap::qnum_from_linux) else { return };
         if self.keys_down.borrow_mut().remove(&qnum)
             && let Some(display) = &*self.display.borrow()

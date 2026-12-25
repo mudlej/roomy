@@ -8,7 +8,7 @@ use crate::control::{self, State};
 use crate::env::{self, Env};
 use crate::error::Context;
 use crate::vm::{self, Folder, remove_if_present};
-use crate::{Result, err};
+use crate::{Result, err, tpm};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,6 +112,7 @@ pub fn delete(env: &Env, library: &Path, folder: &Folder) -> Result<Vec<PathBuf>
 
     let dir = folder.dir();
     let mut files = vec![folder.firmware_vars(), folder.lock_path(), folder.thumbnail()];
+    let directories = vec![folder.saved_state().parent().map(Path::to_path_buf), Some(folder.log_dir())];
     if let Ok(config) = folder.load() {
         let disk = folder.disk_path(&config);
         // A disk outside the folder was not created by roomy for this VM.
@@ -121,10 +122,10 @@ pub fn delete(env: &Env, library: &Path, folder: &Folder) -> Result<Vec<PathBuf>
     }
     // The settings file goes last: while it exists the folder is still recognisable as a VM.
     files.push(folder.config_path());
-    let directories = [folder.saved_state().parent().map(Path::to_path_buf), Some(folder.log_dir())];
     for path in directories.into_iter().flatten().chain(files) {
         remove_if_present(&path).context(format!("cannot delete {}", path.display()))?;
     }
+    remove_tpm_state(folder)?;
     drop(lock);
 
     let left = env::sorted_entries(dir);
@@ -133,4 +134,28 @@ pub fn delete(env: &Env, library: &Path, folder: &Folder) -> Result<Vec<PathBuf>
     }
     forget(library, dir)?;
     Ok(left)
+}
+
+/// Removes the files swtpm keeps in the VM's security chip folder, then the folder if it is empty.
+fn remove_tpm_state(folder: &Folder) -> Result<()> {
+    let dir = folder.tpm_dir();
+    if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    for name in tpm::STATE_FILES {
+        let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_dir() => {
+                fs::remove_file(&path).context(format!("cannot delete {}", path.display()))?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err!("cannot delete {}: {e}", path.display())),
+        }
+    }
+    match fs::remove_dir(&dir) {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => Ok(()),
+        Err(e) => Err(err!("cannot delete {}: {e}", dir.display())),
+    }
 }

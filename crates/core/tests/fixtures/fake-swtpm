@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Stand-in for swtpm in tests: keeps its state files in the --tpmstate directory, listens on
+its --ctrl socket and exits when its client closes it."""
+import socket, sys
+
+args = sys.argv[1:]
+option = lambda name, key: dict(part.split("=", 1) for part in args[args.index(name) + 1].split(","))[key]
+state = option("--tpmstate", "dir")
+for name in (".lock", "tpm2-00.permall", "tpm2-00.volatilestate"):
+    open(f"{state}/{name}", "a").close()
+server = socket.socket(socket.AF_UNIX)
+server.bind(option("--ctrl", "path"))
+server.listen(1)
+conn, _ = server.accept()
+try:
+    while conn.recv(4096):
+        pass
+except OSError:
+    pass

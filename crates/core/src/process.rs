@@ -79,6 +79,27 @@ pub fn spawn_logged(program: &Path, args: &[String], log_path: &Path) -> io::Res
     command.spawn()
 }
 
+/// Why a helper that serves a socket is not running.
+#[derive(Debug)]
+pub enum DaemonFailure {
+    /// The program could not be run at all.
+    CannotRun(io::Error),
+    /// It ran, but ended or never opened its socket. Its log says why.
+    DidNotStart,
+}
+
+/// [`spawn_logged`], waiting until `socket` exists.
+pub fn spawn_listening(
+    program: &Path,
+    args: &[String],
+    log_path: &Path,
+    socket: &Path,
+) -> Result<KillOnDrop, DaemonFailure> {
+    let mut daemon = KillOnDrop(spawn_logged(program, args, log_path).map_err(DaemonFailure::CannotRun)?);
+    let up = wait_until(Duration::from_secs(8), || socket.exists() || !daemon.running());
+    if up && daemon.running() { Ok(daemon) } else { Err(DaemonFailure::DidNotStart) }
+}
+
 /// A child process that is killed when this value is dropped.
 pub struct KillOnDrop(pub Child);
 

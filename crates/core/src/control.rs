@@ -79,6 +79,8 @@ pub enum Request {
     GrowDisk {
         size_gb: u64,
     },
+    /// The VM's usage figures, in the reply's `usage`.
+    Usage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +97,9 @@ pub struct Reply {
     /// Whether the guest's helper program (the QEMU guest agent) is answering.
     #[serde(default)]
     pub guest_agent: bool,
+    /// Live usage figures, only in the reply to [`Request::Usage`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::usage::Sample>,
 }
 
 /// What a running VM was started with, as its supervisor recorded it.
@@ -160,8 +165,11 @@ pub fn status(env: &Env, folder: &Folder) -> State {
 
 /// Sends a request to the VM's supervisor. Fails if the VM is not running.
 pub fn send(env: &Env, folder: &Folder, request: Request) -> Result<Reply> {
-    // Saving a large guest to a slow disk can take minutes; everything else is quick.
-    let limit = if request == Request::Suspend { Duration::from_secs(30 * 60) } else { Duration::from_secs(60) };
+    let limit = match request {
+        Request::Suspend => Duration::from_secs(30 * 60),
+        Request::Usage => Duration::from_secs(3),
+        _ => Duration::from_secs(60),
+    };
     let stream = connect_and_send(env, folder, request, limit)?;
     let mut reply = String::new();
     match BufReader::new(stream).read_line(&mut reply) {

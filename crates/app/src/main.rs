@@ -31,6 +31,7 @@ Usage:
   roomy vm list                       The virtual machines in your library
   roomy vm set <vm-folder> [--name <name>] [--os <id>] [--cpus <n>] [--memory <MB>] [--disk <GB>]
                [--gpu on|off] [--network on|off] [--clipboard on|off] [--microphone on|off]
+               [--thumbnail on|off]
                [--share <name>=<folder>]... [--unshare <name>]... [--forward <host>:<guest>]... [--unforward <host>]...
       Change settings. Each change is reported as in effect already or waiting for the next boot.
   roomy vm status <vm-folder>

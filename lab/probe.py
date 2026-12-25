@@ -8,8 +8,8 @@ per-process logs, screenshots). Apart from short-lived sockets in $XDG_RUNTIME_D
 it writes nothing outside work/lab/.
 
 Usage:  just lab-probe                 run everything (about 10 minutes plus one image download)
-        just lab-probe features        only the named VM stages (features, suspend, gpu);
-                                 the environment check and the no-guest probes always run
+        just lab-probe features        only the named VM stages (features, suspend, gpu).
+                                 The environment check and the no-guest probes always run
         just lab-probe followup        the guest agent and clock around pause, suspend and restore,
                                  the display modes a resize request offers, and the guest's boot time
 
@@ -79,7 +79,7 @@ def clip(text, limit=20000):
 
 
 def sh(cmd, timeout=30, input=None, pass_fds=(), env=None):
-    """Run a command and return {rc, out, err}; never raises."""
+    """Run a command and return {rc, out, err}. Never raises."""
     t0 = time.monotonic()
     try:
         p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, errors="replace",
@@ -378,7 +378,7 @@ def start_virtiofsd(name, sock, shared_dir, extra):
 
 
 def uid_squash_args():
-    """Every guest user acts as the host user; host user's files show up as the guest's main user."""
+    """Every guest user acts as the host user. Host user's files show up as the guest's main user."""
     uid, gid = os.getuid(), os.getgid()
     return ["--translate-uid", f"squash-guest:0:{uid}:4294967295", "--translate-gid", f"squash-guest:0:{gid}:4294967295",
             "--translate-uid", f"host:{uid}:{GUEST_UID}:1", "--translate-gid", f"host:{gid}:{GUEST_UID}:1"]
@@ -902,7 +902,7 @@ class VM:
         raise TimeoutError(f"guest did not answer over SSH within {timeout:.0f}s")
 
     def reap_helpers(self, d=None):
-        """After QEMU is gone, virtiofsd should exit on its own; note whether it did."""
+        """After QEMU is gone, virtiofsd should exit on its own. Note whether it did."""
         for h in self.helpers:
             exited = True
             try:
@@ -960,7 +960,7 @@ def boot_guest(vm, d):
             d.setdefault("boot_failures", []).append(fail)
             vm.quit()
             if vm.uefi and attempt == 1:
-                log("guest did not come up with UEFI firmware; retrying with BIOS")
+                log("guest did not come up with UEFI firmware. Retrying with BIOS")
                 vm.uefi = False
                 F["uefi_boot"] = False
                 continue
@@ -1349,7 +1349,7 @@ def stage_suspend():
         F["suspend_attempts"].append({"virtiofsd_flags": flags, "share_changed": mutate, "ok": ok})
         if ok and mutate:
             return
-        log("suspend scenario did not fully succeed; trying the next variation")
+        log("suspend scenario did not fully succeed. Trying the next variation")
 
 
 def timed(fn):
@@ -1584,6 +1584,7 @@ def main():
 
     for p in (OUT, LOGS, OUT / "dbus", OUT / "screens", WORK):
         p.mkdir(parents=True, exist_ok=True)
+    os.chmod(WORK, 0o700)
     log_to(OUT / "run.log")
     base = os.environ.get("XDG_RUNTIME_DIR")
     RUN = tempfile.mkdtemp(prefix="roomy-lab-", dir=base if base and os.access(base, os.W_OK) else "/tmp")
@@ -1595,13 +1596,13 @@ def main():
         software_ok = stage_env()
         TM = float(os.environ.get("ROOMY_LAB_TM") or (1 if F.get("kvm") else 6))
         if not F.get("kvm"):
-            log("WARNING: /dev/kvm is not usable here. Continuing with slow software emulation; "
-                "timings will be meaningless.")
+            log("WARNING: /dev/kvm is not usable here. Continuing with slow software emulation. "
+                "Timings will be meaningless.")
         if not software_ok:
-            log("QEMU is not installed or not runnable; nothing more can be tested.")
+            log("QEMU is not installed or not runnable. Nothing more can be tested.")
         elif stage_probes():
             if not F.get("memfd"):
-                skip("guest:*", "shared guest memory (memfd) did not work; VM stages need it")
+                skip("guest:*", "shared guest memory (memfd) did not work. VM stages need it")
             else:
                 stage_image()
                 if F.get("guest_ready"):
@@ -1623,7 +1624,8 @@ def main():
         summary = write_summary()
         print("\n" + "\n".join(summary))
         log(f"done. Everything is in {OUT}")
-    return 0
+    bad = any(s["ok"] is False or (s["ok"] is None and "skipped" not in s) for s in REPORT["steps"])
+    return 1 if bad or REPORT.get("interrupted") else 0
 
 
 if __name__ == "__main__":

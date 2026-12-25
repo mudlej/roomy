@@ -9,6 +9,8 @@ Logo artwork from [Simple Icons](https://simpleicons.org) 15.0.0 (CC0 1.0), draw
 Simple Icons' data: almalinux, alpinelinux, archlinux, debian, elementary, endeavouros, fedora, freebsd, gentoo, kalilinux,
 kdeneon, linuxmint, manjaro, mxlinux, nixos, opensuse, popos, rockylinux, solus, ubuntu, voidlinux, zorin.
 
+Drawn for roomy: windows.
+
 From Wikimedia Commons:
 
 | File | Source | Author | Licence |

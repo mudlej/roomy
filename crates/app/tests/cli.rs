@@ -123,9 +123,11 @@ fn mistakes_on_the_command_line_are_explained() {
     assert_eq!(
         cli.err(&["vm", "create", "--name", "x", "--os", "beos"]),
         "roomy: roomy does not know a guest system called 'beos'; it knows: linux, archlinux, debian, fedora, \
-         opensuse, ubuntu, freebsd"
+         opensuse, ubuntu, freebsd, windows"
     );
-    assert!(cli.ok(&["--help"]).contains("One of: linux, archlinux, debian, fedora, opensuse, ubuntu, freebsd.\n"));
+    assert!(
+        cli.ok(&["--help"]).contains("One of: linux, archlinux, debian, fedora, opensuse, ubuntu, freebsd, windows.\n")
+    );
     assert_eq!(
         cli.err(&["vm", "create", "--name", "x", "--os", "freebsd", "--gpu"]),
         "roomy: a FreeBSD guest cannot use GPU acceleration: FreeBSD has no driver for a virtual machine's \
@@ -234,6 +236,16 @@ fn settings_change_now_or_at_the_next_boot_and_say_which() {
     assert_eq!(std::fs::read_to_string(dir.join("disk.qcow2")).unwrap(), format!("qcow2 {}", 20u64 << 30));
     assert_eq!(cli.ok(&["vm", "set", vm, "--cpus", "6"]), "nothing to change");
 
+    // Without a picture in the list, the one already kept goes too.
+    std::fs::write(dir.join("thumbnail.png"), "picture").unwrap();
+    assert_eq!(cli.ok(&["vm", "set", vm, "--thumbnail", "off"]), "picture in the list: changed");
+    assert!(!dir.join("thumbnail.png").exists() && config().contains("thumbnail = false"));
+    std::fs::create_dir(dir.join("thumbnail.png")).unwrap();
+    std::fs::write(dir.join("thumbnail.png/kept"), "the user's own").unwrap();
+    cli.ok(&["vm", "set", vm, "--thumbnail", "off"]);
+    assert!(dir.join("thumbnail.png/kept").is_file(), "only a picture is removed, never a folder");
+    std::fs::remove_dir_all(dir.join("thumbnail.png")).unwrap();
+
     // Mistakes change nothing.
     assert!(cli.err(&["vm", "set", vm, "--disk", "5"]).contains("cannot be made smaller"));
     assert!(cli.err(&["vm", "set", vm, "--cpus", "0", "--name", "renamed"]).contains("at least 1 processor"));
@@ -275,6 +287,7 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
     assert!(listed.starts_with("Linux, good first choices:\n  ubuntu        Ubuntu: "), "{listed}");
     assert!(listed.contains("\n  cachyos       CachyOS: "), "{listed}");
     assert!(listed.contains("\n\nBSD, for tinkerers:\n  freebsd       FreeBSD: "), "{listed}");
+    assert!(listed.contains("\n\nWindows, good first choices:\n  windows       Windows 11: "), "{listed}");
 
     assert_eq!(
         cli.err(&["image", "get", "beos"]),

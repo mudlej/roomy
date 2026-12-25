@@ -6,8 +6,8 @@ Builds everything, then drives the real window through its test hooks (see
 crates/gui/src/lab.rs): pictures of the window at each stage, the keyboard
 checked from inside the guest, the window following a VM that is paused,
 suspended, continued and shut down from the command line, and a
-GPU-accelerated VM. Windows will appear on your screen for a few minutes;
-leave them alone while it runs.
+GPU-accelerated VM. Windows will appear on your screen for a few minutes.
+Leave them alone while it runs.
 
 Everything is written to work/lab/results/gui-<timestamp>/ (also work/lab/results/latest-gui).
 Everything, about ten minutes:   just lab-gui
@@ -57,6 +57,16 @@ ONLY = next((word for word in sys.argv[1:] if word in ("quick", "desktop")), "qu
 QUICK = ONLY is not None
 
 
+WINDOWS = []
+
+
+def stop_windows():
+    """Ends the windows this run started and has not stopped yet, and no others."""
+    for process in WINDOWS:
+        if process.poll() is None:
+            process.terminate()
+
+
 class Window:
     """A running roomy window in test mode."""
 
@@ -71,6 +81,7 @@ class Window:
         self.output = open(ec.OUT / f"{name}-window.log", "w")
         # Started the way a user would: the roomy command opens the window.
         self.process = subprocess.Popen([str(ec.ROOMY)], env=env, stdout=self.output, stderr=subprocess.STDOUT)
+        WINDOWS.append(self.process)
 
     def facts(self):
         try:
@@ -119,7 +130,7 @@ class Window:
             if condition(self.vm()):
                 return round(time.monotonic() - t0, 2)
             time.sleep(0.25)
-        log(f"    {self.name}: timed out waiting for {what}; last facts: {self.vm()}")
+        log(f"    {self.name}: timed out waiting for {what}. Last facts: {self.vm()}")
         return None
 
     def stop(self):
@@ -140,7 +151,7 @@ class Window:
 def text_is_top_left(window, shot):
     """Whether the picture taken as `shot` has its bright pixels where a login prompt is: near the top-left.
 
-    A scrambled picture has them spread over the width or at the bottom; an upside-down one at the bottom.
+    A scrambled picture has them spread over the width or at the bottom. An upside-down one at the bottom.
     """
     area = ((window.facts().get("shots") or {}).get(shot) or {}).get("bright_area")
     if not area:
@@ -192,7 +203,7 @@ def download_window(system="fedora"):
             d["found"], d["failed"] = len(found), [e["failed"] for e in editions if isinstance(e, dict) and "failed" in e]
             expect(d, d["opened"], "the window did not open the download window")
             expect(d, d["facts"].get("selected") == system, f"the download window does not show {system}")
-            expect(d, len(found) == len(editions) and found, f"not every edition of {system} was found; see facts")
+            expect(d, len(found) == len(editions) and found, f"not every edition of {system} was found. See facts")
             expect(d, d["shot"], "the window did not take a picture when asked")
         finally:
             d["window"] = window.stop()
@@ -217,7 +228,7 @@ def main_vm(key, key_pub):
             d["first_frame_after_s"] = window.wait("the first picture", lambda v: v.get("frames_drawn", 0) > 0, timeout=90)
             d["vm"] = window.vm()
             if d["first_frame_after_s"] is None and d["vm"].get("window_suspended"):
-                # The desktop tells a window nobody can see to stop drawing; that is not the window's fault.
+                # The desktop tells a window nobody can see to stop drawing. That is not the window's fault.
                 expect(d, False, "the VM's window was covered, minimised, on another desktop or behind a locked screen the "
                                  "whole time, so it drew nothing: run again with the window in view")
             expect(d, d["first_frame_after_s"] is not None, "the VM's screen never appeared in the window")
@@ -257,12 +268,12 @@ def main_vm(key, key_pub):
                    "the window did not follow pause and resume")
 
         with step("main:follows-suspend-and-continue") as d:
-            frames_before = window.vm().get("frames_drawn", 0)
             d["suspend"] = roomy("vm", "suspend", folder, timeout=600)
             d["window_saw_suspended_after_s"] = window.wait("suspended", lambda v: v.get("state") == "suspended", timeout=30)
+            frames_before = window.vm().get("frames_drawn", 0) if d["window_saw_suspended_after_s"] is not None else None
             time.sleep(1)
             d["shot_suspended"] = window.shot("4-suspended")
-            # The window keeps a small picture of the screen in the VM's folder; the library's list shows it.
+            # The window keeps a small picture of the screen in the VM's folder. The library's list shows it.
             thumbnail = Path(folder) / "thumbnail.png"
             d["thumbnail_bytes"] = thumbnail.stat().st_size if thumbnail.is_file() else None
             if thumbnail.is_file():
@@ -270,7 +281,10 @@ def main_vm(key, key_pub):
             expect(d, d["thumbnail_bytes"], "the window saved no picture of the suspended VM's screen for the library")
             d["start"] = roomy("vm", "start", folder)
             d["window_saw_running_after_s"] = window.wait("running", lambda v: v.get("state") == "running", timeout=30)
-            d["new_picture_after_s"] = window.wait("a new picture", lambda v: v.get("frames_drawn", 0) > frames_before, timeout=30)
+            if frames_before is not None:
+                d["new_picture_after_s"] = window.wait("a new picture", lambda v: v.get("frames_drawn", 0) > frames_before, timeout=30)
+            else:
+                d["new_picture_after_s"] = None
             d["ssh_after_s"] = guest.wait_ssh(timeout=60)
             d["typed"] = window.type("again")
             d["console"] = console_text(guest)
@@ -303,7 +317,7 @@ def main_vm(key, key_pub):
         with step("main:window-exit") as d:
             d["window"] = window.stop()
             expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")
-            expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings; see main-window.log")
+            expect(d, not d["window"]["gtk_complaints"], "the window toolkit printed warnings. See main-window.log")
         if QUICK:
             # Closing the window must leave the VM running. This matters most for the single-file release,
             # whose programs live in a mount that goes away with the process that opened the file.
@@ -380,7 +394,8 @@ def desktop_features(window, guest, folder):
         expect(d, bool(device), "the guest has no pointer device from roomy")
         pointer_reaches_guest(d, window, guest)
         d["heard_per_device"] = guest.g("grep -c '^Event: ' /tmp/heard-event*.txt")
-        d["qemu_trace"] = sh("grep -aE 'dbus_mouse|input_event|input_mouse_mode' '%s' | tail -n 30" % (folder / "logs" / "qemu.log"))["out"][-3000:]
+        trace = sh(["grep", "-aE", "dbus_mouse|input_event|input_mouse_mode", str(folder / "logs" / "qemu.log")])["out"]
+        d["qemu_trace"] = "\n".join(trace.splitlines()[-30:])[-3000:]
         d["problems"] = window.vm().get("problems")
 
     with step("main:clipboard") as d:
@@ -409,8 +424,9 @@ def desktop_features(window, guest, folder):
         d["window_got"] = shows(window).get("guest_copied")
         expect(d, d["arrived_after_s"] is not None, "text copied in the guest did not arrive on this computer")
         d["logs"] = guest.g("for f in /tmp/vdagentd.log /tmp/vdagent.log /tmp/xinit.log; do echo \"== $f\"; tail -n 25 $f; done")[-5000:]
-        d["qemu_trace"] = sh("grep -aE 'clipboard|vdagent' '%s' | grep -avE 'vdagent_send_msg|vdagent_recv_chunk' | tail -n 60"
-                             % (folder / "logs" / "qemu.log"))["out"][-6000:]
+        trace = sh(["grep", "-aE", "clipboard|vdagent", str(folder / "logs" / "qemu.log")])["out"]
+        trace = [line for line in trace.splitlines() if "vdagent_send_msg" not in line and "vdagent_recv_chunk" not in line]
+        d["qemu_trace"] = "\n".join(trace[-60:])[-6000:]
         d["problems"] = window.vm().get("problems")
         expect(d, not d["problems"], "the window reported display problems")
 
@@ -434,7 +450,7 @@ def feature_checks(window, guest, folder):
                 "sudo dmesg | grep -iE 'snd|hda|audio' | tail -n 12", timeout=30)
         before = shows(window).get("sound")
         d["sound_before"] = before
-        # A fresh guest has its output muted and at zero; a tone nobody can hear proves little.
+        # A fresh guest has its output muted and at zero. A tone nobody can hear proves little.
         d["unmute"] = guest.ssh("for c in Master PCM Speaker Headphone; do sudo amixer -q sset $c 70% unmute 2>/dev/null; done; sudo amixer sget Master 2>&1 | tail -n 2")
         # A quiet tone on each of the two channels, about six seconds in all, played through this computer's speakers.
         d["play"] = guest.ssh("sudo timeout 8 speaker-test -t sine -f 440 -c 2 -S 3 -l 1 2>&1 | tail -n 4", timeout=30)
@@ -442,6 +458,7 @@ def feature_checks(window, guest, folder):
         after = shows(window).get("sound")
         d["sound_after"] = after
         expect(d, before is not None, "the window has no sound support (is libpulse installed in the box?)")
+        expect(d, after is not None, "the window stopped reporting sound during the check")
         if before and after:
             expect(d, after["received"] > before["received"], "no sound arrived from the guest")
             expect(d, after["played"] > before["played"], "sound arrived but this computer's sound server did not take it")
@@ -457,7 +474,7 @@ def feature_checks(window, guest, folder):
         d["off"] = roomy("vm", "set", folder, "--microphone", "off")
         expect(d, after.get("microphone_requested", 0) > before.get("microphone_requested", 0),
                "the guest's recording never asked this computer for microphone sound")
-        # Whether anything was recorded depends on this computer having a microphone; it is noted, not required.
+        # Whether anything was recorded depends on this computer having a microphone. It is noted, not required.
         d["host_microphone_delivered_sound"] = after.get("microphone_recorded", 0) > before.get("microphone_recorded", 0)
 
     with step("main:settings-while-running") as d:
@@ -567,14 +584,15 @@ def package():
             d["skipped"] = "makepkg is not available here"
             return
         build, dest = ec.WORK / "makepkg", ec.WORK / "package"
-        r = sh("cd packaging/arch && BUILDDIR='%s' PKGDEST='%s' makepkg -f --nodeps --noconfirm > '%s' 2>&1; echo rc=$?"
-               % (build, dest, ec.OUT / "package.log"), timeout=1800)
-        d["makepkg"] = r["out"].strip()
+        env = dict(os.environ, BUILDDIR=str(build), PKGDEST=str(dest))
+        r = sh(["makepkg", "-f", "--nodeps", "--noconfirm"], cwd=ec.REPO / "packaging" / "arch",
+               env=env, log_path=ec.OUT / "package.log", timeout=1800)
+        d["makepkg"] = r["rc"]
         d["tail"] = sh(["tail", "-n", "15", str(ec.OUT / "package.log")])["out"]
         packages = sorted(dest.glob("roomy-*.pkg.tar.*")) if dest.is_dir() else []
         d["contents"] = sh(["pacman", "-Qlp", str(packages[0])])["out"] if packages else ""
         d["desktop_file"] = sh("desktop-file-validate packaging/com.mudlej.Roomy.desktop 2>&1")["out"].strip()
-        expect(d, "rc=0" in d["makepkg"] and packages, "the package could not be built; see package.log")
+        expect(d, r["rc"] == 0 and packages, "the package could not be built. See package.log")
         for path in ("/usr/bin/roomy", "/usr/bin/roomy-gui", "/usr/share/applications/com.mudlej.Roomy.desktop",
                      "/usr/share/icons/hicolor/scalable/apps/com.mudlej.Roomy.svg"):
             expect(d, path in d["contents"], f"the package lacks {path}")
@@ -583,60 +601,61 @@ def package():
 def build():
     """Builds roomy as a step, with the compiler's output in build.log. Whether it worked."""
     with step("build") as d:
-        r = sh("cargo build --release --workspace > '%s' 2>&1; echo rc=$?" % (ec.OUT / "build.log"), timeout=1800)
-        d["cargo"] = r["out"].strip()
+        r = sh(["cargo", "build", "--release", "--workspace"], log_path=ec.OUT / "build.log", timeout=1800)
+        d["cargo"] = r["rc"]
         d["tail"] = sh(["tail", "-n", "40", str(ec.OUT / "build.log")])["out"]
-        expect(d, "rc=0" in d["cargo"] and GUI.is_file(), "the build failed; see build.log")
+        expect(d, r["rc"] == 0 and GUI.is_file(), "the build failed. See build.log")
     return ec.REPORT["steps"][-1]["ok"]
 
 
 def main():
     ec.start_run(KIND)
     session = None
+    status = 1
     try:
         if os.environ.get("ROOMY_LAB_SKIP_BUILD") == "1":  # for dry runs of this script itself
             session = run_checks()
-            return
-        if DISTRO:
+        elif DISTRO:
             if on_this_distribution():
                 session = run_checks()
-            return
-        build_ok = build()
-        if APPIMAGE and build_ok:
-            with step("appimage") as d:
-                image = SINGLE_FILE
-                r = sh("just appimage > '%s' 2>&1; echo rc=$?" % (ec.OUT / "appimage.log"), timeout=1800)
-                d["script"] = r["out"].strip()
-                d["tail"] = sh(["tail", "-n", "6", str(ec.OUT / "appimage.log")])["out"]
-                d["bytes"] = image.stat().st_size if image.is_file() else None
-                expect(d, "rc=0" in d["script"] and d["bytes"], "the single file could not be built; see appimage.log")
-                if d["bytes"]:
-                    if not (shutil.which("fusermount3") or shutil.which("fusermount")):
-                        d["helper_installed"] = sh("sudo -n pacman -S --needed --noconfirm fuse3 2>&1 | tail -n 2", timeout=300)["out"]
-                    use_single_file(d, image)
-            build_ok = ec.REPORT["steps"][-1]["ok"]
-        if QUICK:
-            if build_ok:
-                session = run_checks()
-            return
-        with step("tests") as d:
-            r = sh("cargo test --workspace > '%s' 2>&1; echo rc=$?" % (ec.OUT / "tests.log"), timeout=1800)
-            d["cargo"] = r["out"].strip()
-            d["results"] = sh("grep -E 'test result|FAILED|panicked' '%s'" % (ec.OUT / "tests.log"))["out"]
-            expect(d, "rc=0" in d["cargo"], "tests failed on this machine; see tests.log")
-        if build_ok:
-            session = run_checks()
+        else:
+            build_ok = build()
+            if APPIMAGE and build_ok:
+                with step("appimage") as d:
+                    image = SINGLE_FILE
+                    r = sh(["just", "appimage"], log_path=ec.OUT / "appimage.log", timeout=1800)
+                    d["script"] = r["rc"]
+                    d["tail"] = sh(["tail", "-n", "6", str(ec.OUT / "appimage.log")])["out"]
+                    d["bytes"] = image.stat().st_size if image.is_file() else None
+                    expect(d, r["rc"] == 0 and d["bytes"], "the single file could not be built. See appimage.log")
+                    if d["bytes"]:
+                        if not (shutil.which("fusermount3") or shutil.which("fusermount")):
+                            d["helper_installed"] = sh("sudo -n pacman -S --needed --noconfirm fuse3 2>&1 | tail -n 2", timeout=300)["out"]
+                        use_single_file(d, image)
+                build_ok = ec.REPORT["steps"][-1]["ok"]
+            if QUICK:
+                if build_ok:
+                    session = run_checks()
+            else:
+                with step("tests") as d:
+                    r = sh(["cargo", "test", "--workspace"], log_path=ec.OUT / "tests.log", timeout=1800)
+                    d["cargo"] = r["rc"]
+                    d["results"] = sh(["grep", "-E", "test result|FAILED|panicked", str(ec.OUT / "tests.log")])["out"]
+                    expect(d, r["rc"] == 0, "tests failed on this machine. See tests.log")
+                if build_ok:
+                    session = run_checks()
     except KeyboardInterrupt:
         log("interrupted")
         ec.REPORT["interrupted"] = True
     finally:
-        finish(session)
+        status = finish(session)
+    return status
 
 
 def use_single_file(d, image):
     """From here on `roomy` is the single-file release. Records in `d` how it had to be started."""
     # The file mounts itself with the system's FUSE helper, as it will on a user's computer.
-    # A box may lack the helper; without it the file can only unpack itself on every start.
+    # A box may lack the helper. Without it the file can only unpack itself on every start.
     d["fuse"] = sh("ls -l /dev/fuse 2>&1; command -v fusermount3 fusermount")["out"]
     ec.ROOMY = image
     os.environ.pop("APPIMAGE_EXTRACT_AND_RUN", None)
@@ -678,12 +697,12 @@ def run_checks():
         r = roomy("setup", "--yes", timeout=1800)
         (ec.OUT / "setup.txt").write_text(r["out"] + "\n" + r["err"])
         d["rc"], d["secs"], d["tail"] = r["rc"], r["secs"], (r["out"] + "\n" + r["err"])[-1500:]
-        expect(d, r["rc"] == 0, "roomy setup did not leave this box ready; see its output")
+        expect(d, r["rc"] == 0, "roomy setup did not leave this box ready. See its output")
     with step("doctor") as d:
         r = roomy("doctor", "--report-file", ec.OUT / "doctor.txt")
         d["rc"] = r["rc"]
         d["window_line"] = [line for line in r["out"].splitlines() if "window" in line]
-        expect(d, r["rc"] == 0, "roomy doctor reports problems; see doctor.txt")
+        expect(d, r["rc"] == 0, "roomy doctor reports problems. See doctor.txt")
         expect(d, any("[ OK ]" in line for line in d["window_line"]), "roomy doctor says the window cannot start")
     with step("session") as d:
         d["wayland"], d["x11"] = os.environ.get("WAYLAND_DISPLAY"), os.environ.get("DISPLAY")
@@ -712,13 +731,13 @@ def run_checks():
 
 def finish(session):
     def stop():
-        sh(["pkill", "-f", str(GUI)])
+        stop_windows()
         if session:
             session.terminate()
 
     pictures = sorted(str(p.relative_to(ec.OUT)) for p in ec.OUT.glob("*/*.png"))
-    ec.finish_run(f"roomy window check {TS}" + (f" on {distribution()}, single-file release" if DISTRO else ""),
-                  stop=stop, extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
+    return ec.finish_run(f"roomy window check {TS}" + (f" on {distribution()}, single-file release" if DISTRO else ""),
+                         stop=stop, extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
 
 
 if __name__ == "__main__":

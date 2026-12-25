@@ -21,6 +21,7 @@ mod doctor;
 mod downloads;
 mod fields;
 mod guest;
+mod hostkey;
 mod lab;
 mod library;
 mod machine;
@@ -45,6 +46,10 @@ pub struct Context {
     pub library: PathBuf,
     /// Installation images being looked up and downloaded, for as long as the program runs.
     pub downloads: downloads::Shared,
+    /// The key combination that hands the next shortcut to this computer.
+    pub host_key: std::cell::Cell<hostkey::Combination>,
+    /// The text on this computer's clipboard that a guest copied, if one did.
+    pub guest_copy: std::cell::RefCell<Option<gtk::gdk::ContentProvider>>,
 }
 
 /// The `roomy` command: named by whoever started us, else next to this program, else on the PATH.
@@ -148,11 +153,16 @@ fn main() -> glib::ExitCode {
     }
     let env = Env::system();
     let context = match (roomy_program(&env), roomy_core::library::default_path()) {
-        (Some(roomy_program), Ok(library)) => {
-            Rc::new(Context { env, roomy_program, library, downloads: downloads::Shared::default() })
-        }
+        (Some(roomy_program), Ok(library)) => Rc::new(Context {
+            env,
+            roomy_program,
+            library,
+            downloads: downloads::Shared::default(),
+            host_key: std::cell::Cell::new(hostkey::DEFAULT),
+            guest_copy: Default::default(),
+        }),
         (None, _) => {
-            eprintln!("roomy-gui: cannot find the 'roomy' command it belongs to; start the window with 'roomy'");
+            eprintln!("roomy-gui: cannot find the 'roomy' command it belongs to. Start the window with 'roomy'");
             return glib::ExitCode::FAILURE;
         }
         (_, Err(e)) => {
@@ -173,6 +183,7 @@ fn main() -> glib::ExitCode {
     // A test run must not be swallowed by a window the user already has open.
     let flags = if lab_dir.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
+    let stored_host_key = roomy_core::preferences::load(&context.library).host_key;
     let main_window: RefCell<Option<Rc<library::Library>>> = RefCell::new(None);
     app.connect_activate(move |app| {
         if let Some(open) = main_window.borrow().as_ref() {
@@ -181,6 +192,7 @@ fn main() -> glib::ExitCode {
         }
         // The icon filed under the application's name: by the package, or by the lines above.
         gtk::Window::set_default_icon_name(APP_ID);
+        context.host_key.set(hostkey::chosen(stored_host_key.as_deref()));
         let library = library::Library::open(&context, app);
         downloads::fetch_screenshots(&context);
         if let Some(dir) = lab_dir.clone() {
@@ -188,6 +200,6 @@ fn main() -> glib::ExitCode {
         }
         main_window.replace(Some(library));
     });
-    // Our own arguments are handled above; GTK gets none.
+    // Our own arguments are handled above. GTK gets none.
     app.run_with_args::<&str>(&[])
 }

@@ -11,16 +11,18 @@ script. Keys:
   kvm             false: report that KVM is not enabled
   migrate_fail    saving state fails with this message
   incoming_fail   loading state fails with this message
-  agent           true: a guest agent is listening and answers requests;
+  agent           true: a guest agent is listening and answers requests,
+                  staying silent when asked to reboot;
                   a text: it refuses each request with that text
   status          override for query-status once running (e.g. "io-error")
   display_fail    opening a display connection fails with this message
+  usage_delay     seconds to wait partway through the guest memory reply
 
 Everything it is asked is appended to `fake-qemu.log` next to this script:
 one line per start ("start <argv>"), per QMP command ("qmp <name> <args>")
 and per guest agent request ("agent <request>").
 """
-import json, os, signal, socket, sys, threading
+import json, os, signal, socket, sys, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 conf_path = os.path.join(here, "fake-qemu.conf")
@@ -55,6 +57,34 @@ for part in conf().get("not_installed", []):
 log("start " + " ".join(args))
 signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
 
+disk_path = None
+for index, arg in enumerate(args):
+    if arg == "-blockdev" and index + 1 < len(args) and "node-name=disk0" in args[index + 1]:
+        for part in args[index + 1].split(","):
+            if part.startswith("file.filename="):
+                disk_path = part[len("file.filename="):]
+disk_size = int(open(disk_path).read().split()[1]) if disk_path and os.path.exists(disk_path) else 0
+
+def connect_chardev(chardev_id):
+    for index, arg in enumerate(args):
+        if arg != "-chardev" or index + 1 >= len(args):
+            continue
+        parts = dict(part.split("=", 1) for part in args[index + 1].split(",") if "=" in part)
+        if parts.get("id") != chardev_id or "path" not in parts or parts.get("server") == "on":
+            continue
+        for _ in range(100):
+            client = socket.socket(socket.AF_UNIX)
+            try:
+                client.connect(parts["path"])
+                return client
+            except OSError:
+                client.close()
+                time.sleep(0.01)
+    return None
+
+# QEMU's TPM character device is a client of swtpm: keep its end open until this QEMU exits.
+tpm_client = connect_chardev("tpm")
+
 def socket_path(option_prefix):
     """Path of the unix socket in the argument starting with `option_prefix`."""
     for a in args:
@@ -77,10 +107,19 @@ def serve_agent(path):
             for line in stream:
                 log("agent " + line.strip())
                 answer = conf().get("agent")
-                if answer:
-                    refusal = {"error": {"class": "GenericError", "desc": answer}}
-                    stream.write(json.dumps({"return": {}} if answer is True else refusal) + "\n")
-                    stream.flush()
+                if not answer:
+                    continue
+                request = json.loads(line)
+                reboot = request.get("execute") == "guest-shutdown" \
+                    and request.get("arguments", {}).get("mode") == "reboot"
+                if answer is True and reboot:
+                    continue
+                refusal = {"error": {"class": "GenericError", "desc": answer}}
+                reply = {"return": {}} if answer is True else refusal
+                if "id" in request:
+                    reply["id"] = request["id"]
+                stream.write(json.dumps(reply) + "\n")
+                stream.flush()
         except OSError:
             pass
 
@@ -89,6 +128,7 @@ if agent_path:
     threading.Thread(target=serve_agent, args=(agent_path,), daemon=True).start()
 
 status = "inmigrate" if "-incoming" in args else ("prelaunch" if "-S" in args else "running")
+cpus = int(args[args.index("-smp") + 1]) if "-smp" in args else 1
 migration = {}
 display_clients = []  # held so that each display connection stays open, as it does with QEMU
 server = socket.socket(socket.AF_UNIX)
@@ -120,6 +160,12 @@ while True:
                 log(f"qmp {name} {json.dumps(arguments, sort_keys=True)}")
             c = conf()
             result = {}
+            if name == "cont" and "cont_fail" in c:
+                send({"error": {"class": "GenericError", "desc": c["cont_fail"]}, "id": request["id"]})
+                continue
+            if name == "stop" and "stop_fail" in c:
+                send({"error": {"class": "GenericError", "desc": c["stop_fail"]}, "id": request["id"]})
+                continue
             if name == "query-kvm":
                 result = {"enabled": c.get("kvm", True), "present": True}
             elif name == "query-machines":
@@ -129,6 +175,41 @@ while True:
                 result = {"status": shown, "running": shown == "running"}
             elif name == "query-chardev":
                 result = [{"label": "qga0", "filename": "unix:", "frontend-open": bool(c.get("agent"))}]
+            elif name == "query-cpus-fast":
+                result = [{"cpu-index": i, "thread-id": os.getpid()} for i in range(cpus)]
+            elif name == "qom-set":
+                result = {}
+            elif name == "qom-get" and arguments == {"path": "/machine/peripheral/balloon0", "property": "guest-stats"}:
+                result = {
+                    "stats": {"stat-total-memory": 3 * 1024**3, "stat-available-memory": 2 * 1024**3},
+                    "last-update": int(time.time()),
+                }
+                if delay := c.get("usage_delay"):
+                    reply = (json.dumps({"return": result, "id": request["id"]}) + "\r\n").encode()
+                    conn.sendall(reply[:10])
+                    time.sleep(delay)
+                    conn.sendall(reply[10:])
+                    continue
+            elif name == "query-blockstats":
+                result = [
+                    {"node-name": "other", "stats": {"rd_bytes": 123, "wr_bytes": 456}},
+                    {"node-name": "disk0", "stats": {"rd_bytes": 111111, "wr_bytes": 222222}},
+                ]
+            elif name == "query-named-block-nodes":
+                result = [{"node-name": "disk0", "image": {"virtual-size": disk_size}}] if disk_path else []
+            elif name == "block_resize":
+                wanted = arguments["size"]
+                if wanted < disk_size:
+                    send({
+                        "error": {"class": "GenericError", "desc": "The new size is smaller than the current size"},
+                        "id": request["id"],
+                    })
+                    continue
+                disk_size = wanted
+                if disk_path:
+                    with open(disk_path, "w") as f:
+                        f.write(f"qcow2 {wanted}")
+                result = {}
             elif name == "cont":
                 status = "running"
             elif name == "stop":
