@@ -496,7 +496,7 @@ fn listed_image(text: &str, list: &str, pattern: &str, fixed: Option<&str>) -> R
 
 /// The checksum of `file_name` in the list at `list`. A list holding a single file is taken to
 /// be about the image whatever it calls it, as projects that publish one checksum per image do.
-fn checksum_for(fetch: &dyn Fetch, list: &str, file_name: &str) -> Result<Checksum> {
+pub(crate) fn checksum_for(fetch: &dyn Fetch, list: &str, file_name: &str) -> Result<Checksum> {
     let listed = checksum_list(&fetch.text(list)?);
     let entry = match listed.as_slice() {
         [only] => Some(only),

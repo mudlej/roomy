@@ -36,6 +36,9 @@ If something roomy needs is missing, it offers to install it. From a terminal:
 
     ./roomy-x86_64.AppImage doctor     # check this computer
     ./roomy-x86_64.AppImage setup      # install what is missing
+    ./roomy-x86_64.AppImage update     # install the newest release
+
+roomy asks GitHub once a day whether a newer release is out and offers to install it. The menu has a switch for that.
 
 ## Building from source
 

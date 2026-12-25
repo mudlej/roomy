@@ -16,7 +16,12 @@ struct Cli<'a> {
 
 impl Cli<'_> {
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_roomy"))
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_roomy"));
+        command
             .args(args)
             // The stand-ins come first; the system directories are only there for their `python3`.
             .env("PATH", format!("{}:/usr/bin:/bin", self.host.base.join("bin").display()))
@@ -25,9 +30,8 @@ impl Cli<'_> {
             .env("HOME", self.host.base.join("home"))
             .env_remove("XDG_CONFIG_HOME")
             // Never start a real window from a test, even when one is installed next to the binary.
-            .env("ROOMY_WINDOW_PROGRAM", self.host.base.join("bin/roomy-gui"))
-            .output()
-            .unwrap()
+            .env("ROOMY_WINDOW_PROGRAM", self.host.base.join("bin/roomy-gui"));
+        command
     }
 
     /// Runs a command that must succeed and returns what it printed.
@@ -310,4 +314,50 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
     assert!(!host.base.join("home/Downloads").exists(), "nothing is saved when nothing was found");
 
     assert_eq!(cli.run(&["image"]).status.code(), Some(2));
+}
+
+#[test]
+fn update_puts_the_newest_release_in_place_of_the_single_file() {
+    let host = FakeHost::healthy("cliupdate");
+    let cli = Cli { host: &host };
+    assert_eq!(
+        cli.err(&["update"]),
+        "roomy: this roomy was installed as a package; update it the way you installed it"
+    );
+
+    // As a single file: its launcher names the file and the folder this program runs from.
+    let file = host.base.join("apps/roomy.AppImage");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "this roomy").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let update = || {
+        let programs = Path::new(env!("CARGO_BIN_EXE_roomy")).parent().unwrap();
+        let out = cli.command(&["update"]).env("APPIMAGE", &file).env("APPDIR", programs).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let publish = |address: &str, content: &str| {
+        let saved = host.base.join("web").join(address);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(saved, content).unwrap();
+    };
+    let this = env!("CARGO_PKG_VERSION");
+
+    publish("api.github.com/repos/mudlej/roomy/releases/latest", r#"{"tag_name":"v0.0.1"}"#);
+    assert_eq!(update(), format!("roomy {this} is the newest version."));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "this roomy");
+
+    publish("api.github.com/repos/mudlej/roomy/releases/latest", r#"{"tag_name":"v99.0.0"}"#);
+    // sha256 of "newer roomy".
+    let sums = "b4a3af0150d7f8525e17d6526f10b5f73d9a3bc5d59bee57a3e59e5671e6941c  roomy-x86_64.AppImage\n";
+    publish("github.com/mudlej/roomy/releases/download/v99.0.0/SHA256SUMS", sums);
+    publish("github.com/mudlej/roomy/releases/download/v99.0.0/roomy-x86_64.AppImage", "newer roomy");
+    assert_eq!(
+        update(),
+        format!(
+            "Updating roomy {this} to 99.0.0\nroomy is now 99.0.0. Virtual machines that are running carry on as they are."
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "newer roomy");
+    assert!(roomy_core::env::is_executable(&file));
 }
