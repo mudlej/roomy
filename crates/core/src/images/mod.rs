@@ -205,7 +205,11 @@ pub fn logo_id(config: &Config) -> &str {
 
 /// Where the pictures of each distribution's desktop are published, as `<id>.jpg`. They are
 /// kept with roomy's source rather than built into it, so they can be refreshed between releases.
-const SCREENSHOTS: &str = "https://raw.githubusercontent.com/mudlej/roomy/main/catalog/screenshots/";
+/// The second place is for when the first does not answer: GitHub turns requests away at times.
+const SCREENSHOTS: [&str; 2] = [
+    "https://raw.githubusercontent.com/mudlej/roomy/main/catalog/screenshots/",
+    "https://cdn.jsdelivr.net/gh/mudlej/roomy@main/catalog/screenshots/",
+];
 
 /// A picture of the distribution's desktop, kept in roomy's cache folder and fetched again once
 /// it is a month old. An old picture is still better than none when it cannot be fetched.
@@ -218,11 +222,15 @@ pub fn screenshot(curl: &Curl, distro_id: &str) -> Result<PathBuf> {
     if age.is_some_and(|age| age < MONTH) {
         return Ok(file);
     }
-    match curl.save(&format!("{SCREENSHOTS}{distro_id}.jpg"), &file) {
+    match save_from_either(curl, SCREENSHOTS, &format!("{distro_id}.jpg"), &file) {
         Ok(()) => Ok(file),
         Err(_) if age.is_some() => Ok(file),
         Err(e) => Err(e),
     }
+}
+
+fn save_from_either(curl: &Curl, [first, second]: [&str; 2], name: &str, dest: &Path) -> Result<()> {
+    curl.save(&format!("{first}{name}"), dest).or_else(|_| curl.save(&format!("{second}{name}"), dest))
 }
 
 /// A file size as people read it: `2.9 GB`, `750 MB`.
@@ -599,6 +607,28 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "answer\n");
         assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_picture_comes_from_the_second_place_when_the_first_does_not_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::TempDir::new("save-from-either");
+        let curl = dir.join("curl");
+        let script = "#!/bin/sh\nfor arg; do url=\"$arg\"; done\n\
+                      while [ $# -gt 0 ]; do [ \"$1\" = --output ] && out=\"$2\"; shift; done\n\
+                      case \"$url\" in *down*) echo 'curl: (22) The requested URL returned error: 503' >&2; exit 22;; esac\n\
+                      echo \"$url\" > \"$out\"\n";
+        std::fs::write(&curl, script).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (curl, dest) = (Curl { program: curl }, dir.join("saved"));
+        let saved = |places| {
+            save_from_either(&curl, places, "debian.jpg", &dest).map(|()| std::fs::read_to_string(&dest).unwrap())
+        };
+
+        assert_eq!(saved(["https://one/", "https://two/"]).unwrap(), "https://one/debian.jpg\n");
+        assert_eq!(saved(["https://down/", "https://two/"]).unwrap(), "https://two/debian.jpg\n");
+        assert!(saved(["https://down/", "https://down-too/"]).is_err());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "https://two/debian.jpg\n");
     }
 
     #[test]
