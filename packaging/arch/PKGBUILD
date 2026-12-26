@@ -1,6 +1,6 @@
 # Builds roomy from this checkout: `just package-arch` (the package lands in work/dist).
 pkgname=roomy
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Simple, reliable virtual machines on KVM and QEMU"
 arch=('x86_64')
