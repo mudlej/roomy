@@ -253,11 +253,19 @@ fn a_windows_guest_gets_a_security_chip_secure_firmware_and_parts_it_has_drivers
     control::request(&env, &folder, Request::ForceOff).unwrap();
     running.join().unwrap();
 
+    // Windows 11 and Windows 10 share the hardware a VM is built from, so either can replace the other.
+    let switched =
+        settings::apply(&env, &folder, &Changes { os: Some("windows10".into()), ..Changes::default() }).unwrap();
+    assert_eq!(switched.iter().map(|applied| applied.setting).collect::<Vec<_>>(), ["guest system"]);
+    let switched =
+        settings::apply(&env, &folder, &Changes { os: Some("windows".into()), ..Changes::default() }).unwrap();
+    assert_eq!(switched.iter().map(|applied| applied.setting).collect::<Vec<_>>(), ["guest system"]);
+
     let change = |folder: &Folder, os: &str| {
         settings::apply(&env, folder, &Changes { os: Some(os.into()), ..Changes::default() }).unwrap_err()
     };
     let other = create(&host, new_vm("arch"));
-    for refused in [change(&folder, "linux"), change(&other, "windows")] {
+    for refused in [change(&folder, "linux"), change(&other, "windows"), change(&other, "windows10")] {
         assert!(refused.message().starts_with("the guest system cannot be changed to or from Windows"), "{refused}");
     }
 

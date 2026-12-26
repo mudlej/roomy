@@ -127,10 +127,11 @@ fn mistakes_on_the_command_line_are_explained() {
     assert_eq!(
         cli.err(&["vm", "create", "--name", "x", "--os", "beos"]),
         "roomy: Roomy does not know a guest system called 'beos'; it knows: linux, archlinux, debian, fedora, \
-         opensuse, ubuntu, freebsd, windows"
+         opensuse, ubuntu, freebsd, windows, windows10"
     );
     assert!(
-        cli.ok(&["--help"]).contains("One of: linux, archlinux, debian, fedora, opensuse, ubuntu, freebsd, windows.\n")
+        cli.ok(&["--help"])
+            .contains("One of: linux, archlinux, debian, fedora, opensuse, ubuntu, freebsd, windows, windows10.\n")
     );
     assert_eq!(
         cli.err(&["vm", "create", "--name", "x", "--os", "freebsd", "--gpu"]),
@@ -292,6 +293,7 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
     assert!(listed.contains("\n  cachyos       CachyOS: "), "{listed}");
     assert!(listed.contains("\n\nBSD, for tinkerers:\n  freebsd       FreeBSD: "), "{listed}");
     assert!(listed.contains("\n\nWindows, good first choices:\n  windows       Windows 11: "), "{listed}");
+    assert!(listed.contains("\n  windows10     Windows 10: "), "{listed}");
 
     assert_eq!(
         cli.err(&["image", "get", "beos"]),
@@ -304,6 +306,11 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
     assert_eq!(
         cli.err(&["image", "get", "zorin"]),
         "roomy: Roomy cannot download Zorin OS Core itself; get it from https://zorin.com/os/download/"
+    );
+    assert_eq!(
+        cli.err(&["image", "get", "windows10"]),
+        "roomy: Roomy cannot download Windows 10 Installer itself; get it from \
+         https://www.microsoft.com/software-download/windows10ISO"
     );
     // The stand-in curl answers every address as missing: the project's server is named.
     let offline = cli.err(&["image", "get", "archlinux"]);

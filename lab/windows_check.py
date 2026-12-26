@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Lab run for a Windows 11 guest, against real QEMU and a real desktop session.
+"""Lab run for a Windows 10 or Windows 11 guest, against real QEMU and a real desktop session.
 Runs inside the Arch lab box (distrobox.ini).
 
-Finds out what a Windows guest can and cannot do in roomy, instead of assuming it: installs Windows 11
-in roomy's window without anyone answering its questions, then checks from inside it the security
-chip (TPM), Secure Boot, the disk and the network card it found, the helpers from the address the
-window shows, the clock after Pause and Suspend, Restart, the clipboard, sound, the pointer, the
+Finds out what a Windows guest can and cannot do in Roomy, instead of assuming it: installs Windows 11
+or Windows 10 in Roomy's window without anyone answering its questions, then checks from inside it the
+security chip (TPM), Secure Boot, the disk and the network card it found, the helpers from the address
+the window shows, the clock after Pause and Suspend, Restart, the clipboard, sound, the pointer, the
 keyboard and shutting down. Two more steps only look: whether the screen can be made to follow the
-window, and whether a shared folder can be reached, neither of which roomy offers for Windows yet.
+window, and whether a shared folder can be reached, neither of which Roomy offers for Windows yet.
 A window will appear on your screen. Leave it alone and in view while this runs.
 
-Windows comes from Microsoft's evaluation download (about 8 GB, kept in work/lab/cache), or from the
-image named by ROOMY_LAB_WINDOWS_ISO, which has to be one that installs without a product key.
-Needs about 45 GB of free space under work/.
-Everything is written to work/lab/results/windows-<timestamp>/ (also work/lab/results/latest-windows).
+Windows comes from Microsoft's evaluation download (about 8 GB for Windows 11, 5 GB for Windows 10,
+kept in work/lab/cache), or from the image named by ROOMY_LAB_WINDOWS_ISO, which has to be one that
+installs without a product key. Needs about 45 GB (Windows 11) or 30 GB (Windows 10) of free space
+under work/. Everything is written to work/lab/results/windows-<timestamp>/ or
+work/lab/results/windows10-<timestamp>/ (also work/lab/results/latest-windows or latest-windows10).
 
-Usage: just lab-windows        (about an hour after the download. Installing Windows takes most of it)
+Usage: just lab-windows        (Windows 11, about an hour after the download. Installing Windows takes most of it)
+       just lab-windows 10     (Windows 10, the same checks)
 """
 import base64
 import contextlib
@@ -26,6 +28,7 @@ import shutil
 import stat
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -35,7 +38,36 @@ import gui_check as gc
 log, sh, roomy, step, expect = ec.log, ec.sh, ec.roomy, ec.step, ec.expect
 last_step_ok, in_view = ec.last_step_ok, ec.in_view
 
-EVALUATION = "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us"
+
+@dataclass(frozen=True)
+class Windows:
+    id: str
+    label: str
+    other: str
+    address: str
+    cache: str
+    disk_gb: int
+    free_gb: int
+    build_range: tuple[int, int]
+
+
+VERSIONS = {
+    "11": Windows(
+        id="windows", label="Windows 11", other="windows10",
+        address="https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
+        cache="windows-11-enterprise-evaluation.iso", disk_gb=64, free_gb=45,
+        build_range=(22000, 1 << 31),
+    ),
+    "10": Windows(
+        id="windows10", label="Windows 10", other="windows",
+        address="https://go.microsoft.com/fwlink/p/?LinkID=2208844&clcid=0x409&culture=en-us&country=us",
+        cache="windows-10-enterprise-evaluation.iso", disk_gb=40, free_gb=30,
+        build_range=(0, 22000),
+    ),
+}
+DEFAULT_VERSION = "11"
+USAGE = "usage: just lab-windows [10]    (no argument runs Windows 11, 10 runs Windows 10)"
+
 DRIVERS = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x64.msi"
 WINFSP = "https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi"
 WINFSP_SHA256 = "073A70E00F77423E34BED98B86E600DEF93393BA5822204FAC57A29324DB9F7A"
@@ -59,7 +91,6 @@ $timer.Add_Tick({ note "gave up with: $($box.Text)"; $form.Close() })
 $timer.Start(); $form.Controls.Add($box)
 [System.Windows.Forms.Application]::Run($form)
 """
-NEEDED_GB = 45
 
 ANSWERS = """<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -234,26 +265,32 @@ class Guest(ec.Guest):
             return None
 
 
-def installation_image(d):
+def choose(args):
+    if len(args) > 1 or (args and args[0] not in VERSIONS):
+        raise SystemExit(USAGE)
+    return VERSIONS[args[0] if args else DEFAULT_VERSION]
+
+
+def installation_image(d, windows):
     named = os.environ.get("ROOMY_LAB_WINDOWS_ISO")
     if named:
         d["given"] = named
         if not Path(named).is_file():
             raise RuntimeError(f"ROOMY_LAB_WINDOWS_ISO names {named}, which is not a file")
         return Path(named)
-    image = ec.DATA / "cache" / "windows-11-enterprise-evaluation.iso"
+    image = ec.DATA / "cache" / windows.cache
     if image.is_file():
         d["cached"] = True
         return image
     image.parent.mkdir(parents=True, exist_ok=True)
     partial = image.parent / f"{image.name}.part"
-    log("    downloading Windows 11 from Microsoft (about 8 GB)")
+    log(f"    downloading {windows.label} from Microsoft")
     started, attempts, fruitless, size = time.time(), 0, 0, partial.stat().st_size if partial.is_file() else 0
     while True:
         # Microsoft's servers cut the connection every few gigabytes and sometimes answer nothing at all. Each
         # attempt carries on where the file ends. Curl's own --retry would start its attempt over instead.
         fetched = sh(["curl", "-fL", "--proto", "=https", "-C", "-", "--speed-limit", "1024", "--speed-time", "60",
-                      "-sS", "-o", str(partial), EVALUATION], timeout=4 * 3600)
+                      "-sS", "-o", str(partial), windows.address], timeout=4 * 3600)
         before, size = size, partial.stat().st_size if partial.is_file() else 0
         attempts += 1
         fruitless = 0 if size > before else fruitless + 1
@@ -297,21 +334,22 @@ def remove_answers():
     shutil.rmtree(ec.WORK / "answers", ignore_errors=True)
 
 
-def window_pictures():
+def window_pictures(windows):
     """The parts of the window that differ for Windows before there is a VM: the download list and the
     "New Virtual Machine" dialog."""
     with step("window:downloads-and-create") as d:
         window = gc.Window("dialogs", seconds=120)
         try:
             window.wait_for_facts()
-            d["downloads_opened"] = window.tell("open", "downloads:windows")
+            d["downloads_opened"] = window.tell("open", f"downloads:{windows.id}")
             time.sleep(4)
-            d["downloads_shot"] = window.shot("downloads-windows")
+            d["downloads_shot"] = window.shot(f"downloads-{windows.id}")
             d["downloads"] = window.facts().get("downloads")
-            d["create_opened"] = window.tell("open", "create:windows")
+            d["create_opened"] = window.tell("open", f"create:{windows.id}")
             time.sleep(2)
-            d["create_shot"] = window.shot("create-windows")
-            expect(d, (d["downloads"] or {}).get("selected") == "windows", "the download window does not list Windows")
+            d["create_shot"] = window.shot(f"create-{windows.id}")
+            expect(d, (d["downloads"] or {}).get("selected") == windows.id,
+                   f"the download window does not list {windows.label}")
             expect(d, d["downloads_shot"] and d["create_shot"], "the window could not be pictured")
         finally:
             d["window"] = window.stop()
@@ -343,12 +381,13 @@ def wait_for_installation(window, guest, folder, d, limit=100 * 60):
     return None
 
 
-def guest_checks(image, answers, key):
+def guest_checks(image, answers, key, windows):
     with step("windows:create") as d:
         port = ec.free_port()
-        folder = ec.WORK / "vms" / "windows"
-        d["create"] = roomy("vm", "create", "--name", "windows", "--in", ec.WORK / "vms", "--os", "windows", "--cpus", 4,
-                            "--memory", 8192, "--disk", 64, "--iso", image, "--forward", f"{port}:22")
+        folder = ec.WORK / "vms" / windows.id
+        d["create"] = roomy("vm", "create", "--name", windows.id, "--in", ec.WORK / "vms", "--os", windows.id,
+                            "--cpus", 4, "--memory", 8192, "--disk", windows.disk_gb, "--iso", image,
+                            "--forward", f"{port}:22")
         expect(d, d["create"]["rc"] == 0, "the VM could not be created")
         if d["create"]["rc"] != 0:
             return
@@ -358,11 +397,18 @@ def guest_checks(image, answers, key):
         for flag, feature in ((("--gpu", "on"), "GPU acceleration"), (("--share", f"lab={ec.WORK}"), "shared folders")):
             refused = roomy("vm", "set", folder, *flag)
             d[f"refused {feature}"] = refused["err"]
-            expect(d, refused["rc"] != 0 and f"Windows guest cannot use {feature}" in refused["err"],
-                   f"{feature} was not refused for a Windows guest")
+            expect(d, refused["rc"] != 0 and f"a {windows.label} guest cannot use {feature}" in refused["err"],
+                   f"{feature} was not refused for a {windows.label} guest")
         to_linux = roomy("vm", "set", folder, "--os", "linux")
         d["refused change of system"] = to_linux["err"]
         expect(d, to_linux["rc"] != 0, "a Windows VM could be marked as Linux")
+        for target in (windows.other, windows.id):
+            changed = roomy("vm", "set", folder, "--os", target)
+            d[f"changed to {target}"] = changed["err"] or changed["out"]
+            expect(d, changed["rc"] == 0, f"the VM could not be changed to {target}")
+        d["config_after_os_changes"] = (folder / "roomy.toml").read_text()
+        expect(d, d["config_after_os_changes"] == d["config"],
+               "changing the guest system and back changed the VM's settings")
     if not last_step_ok():
         return
     # Read by the VM's supervisor, whoever starts it: the window now, this script after a shutdown.
@@ -396,6 +442,13 @@ def guest_checks(image, answers, key):
             d["system"] = guest.ps("Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber,LastBootUpTime\n"
                                    "Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent,NumberOfLogicalProcessors,TotalPhysicalMemory\n"
                                    "Get-TimeZone | Format-List Id")
+            d["product"] = guest.ps("Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | "
+                                    "Format-List ProductName,DisplayVersion,CurrentBuild,UBR")
+            found = re.search(r"CurrentBuild\s*:\s*(\d+)", d["product"])
+            d["build"] = int(found.group(1)) if found else None
+            low, high = windows.build_range
+            expect(d, d["build"] is not None and low <= d["build"] < high,
+                   f"{windows.label} reported build {d['build']}, which is outside {low} to {high}")
             d["tpm"] = guest.ps("Get-Tpm | Format-List TpmPresent,TpmReady,TpmEnabled,TpmActivated,ManufacturerIdTxt,ManufacturerVersion")
             d["secure_boot"] = guest.ps("Confirm-SecureBootUEFI")
             d["disks"] = guest.ps("Get-PhysicalDisk | Format-Table -AutoSize FriendlyName,BusType,MediaType,Size")
@@ -412,9 +465,9 @@ def guest_checks(image, answers, key):
 
         with step("windows:keyboard-and-pointer") as d:
             # After the first sign-in Edge and the Start menu are open over the desktop.
-            guest.ps("Stop-Process -Name msedge, SearchHost, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue")
-            # A box to type into, over the whole screen and above every other window. Clicking in its middle
-            # gives it the keyboard, and it notes what reaches it. It takes a while to come up.
+            guest.ps("Stop-Process -Name msedge, SearchHost, SearchUI, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue")
+            # A box to type into, over the whole screen and above every other window. Clicking in it gives it the
+            # keyboard, and it notes what reaches it. It takes a while to come up.
             d["task"] = guest.on_desktop("typed", TYPING_BOX)
             for _ in range(20):
                 if "shown" in guest.read(r"C:\lab\box.txt"):
@@ -426,7 +479,9 @@ def guest_checks(image, answers, key):
                                           "$seen | Set-Content C:\\lab\\pointer.txt")
             time.sleep(5)
             places = []
-            for across, down, click in ((0.25, 0.75, ""), (0.5, 0.5, " click")):
+            # Windows 10 opens its Start menu and a "Networks" panel by itself. The first click, between the two,
+            # only closes them. The second one reaches the box.
+            for across, down, click in ((0.25, 0.75, ""), (0.62, 0.5, " click"), (0.62, 0.5, " click")):
                 d[f"obeyed_{across}"] = window.tell("pointer", f"{across} {down}{click}")
                 time.sleep(1.2)
                 places.append({"asked": [across, down], "guest_pixel": gc.shows(window).get("pointed_at")})
@@ -638,7 +693,8 @@ def guest_checks(image, answers, key):
 
 
 def main():
-    ec.start_run("windows")
+    windows = choose(sys.argv[1:])
+    ec.start_run(windows.id)
     status = 1
     try:
         if os.environ.get("ROOMY_LAB_SKIP_BUILD") == "1" or gc.build():  # set for dry runs of this script itself
@@ -650,25 +706,26 @@ def main():
                 expect(d, any("Windows guests: a security chip (TPM 2.0) works" in line for line in d["windows"]),
                        "roomy doctor does not say Windows guests work here. See doctor.txt (the box needs swtpm: pacman -S swtpm)")
             if last_step_ok():
-                window_pictures()
+                window_pictures(windows)
                 with step("prepare") as d:
                     missing = [tool for tool in ("xorriso", "ssh", "ssh-keygen", "curl") if not shutil.which(tool)]
                     if missing:
                         raise RuntimeError(f"{', '.join(missing)} not found here: run this inside the lab box (distrobox enter roomy-lab)")
                     d["free_gb"] = shutil.disk_usage(ec.DATA).free >> 30
-                    if d["free_gb"] < NEEDED_GB:
-                        raise RuntimeError(f"{d['free_gb']} GB are free under {ec.DATA}. This run needs about {NEEDED_GB}")
-                    image = installation_image(d)
+                    if d["free_gb"] < windows.free_gb:
+                        raise RuntimeError(f"{d['free_gb']} GB are free under {ec.DATA}. "
+                                           f"This run needs about {windows.free_gb}")
+                    image = installation_image(d, windows)
                     key, key_pub = ec.new_key(ec.WORK)
                     answers = answers_disc(key_pub)
                 if last_step_ok():
-                    guest_checks(image, answers, key)
+                    guest_checks(image, answers, key, windows)
     except KeyboardInterrupt:
         log("interrupted")
         ec.REPORT["interrupted"] = True
     finally:
         pictures = sorted(str(p.relative_to(ec.OUT)) for p in ec.OUT.glob("*/*.png"))
-        status = ec.finish_run(f"roomy Windows guest check {ec.TS}", stop=gc.stop_windows,
+        status = ec.finish_run(f"Roomy {windows.label} guest check {ec.TS}", stop=gc.stop_windows,
                                extra_lines=[f"pictures: {', '.join(pictures) or 'none'}"])
         remove_answers()
     return status
