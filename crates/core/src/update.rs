@@ -91,7 +91,9 @@ pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Re
     if !writable {
         return Err(err!("this roomy is in {}, which it may not write to", dir.display()));
     }
-    let lock = try_lock(&env.runtime_dir.join("roomy-update.lock"))?
+    // Named after the user: without a runtime folder of their own, users share the temporary one.
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let lock = try_lock(&env.runtime_dir.join(format!("roomy-update-{}.lock", unsafe { libc::getuid() })))?
         .ok_or_else(|| err!("roomy is already being updated in another window or terminal"))?;
     let folder = format!("{DOWNLOADS}/v{}", release.version);
     // Hidden, and named after the version so that what is left of another release is never carried on.
