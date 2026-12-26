@@ -725,6 +725,7 @@ mod tests {
         assert_eq!(distro("fedora").map(Distro::family), Some(Family::Linux));
         assert_eq!(distro("freebsd").map(Distro::family), Some(Family::Bsd));
         assert_eq!(distro("windows").map(Distro::family), Some(Family::Windows));
+        assert_eq!(distro("windows10").map(Distro::family), Some(Family::Windows));
     }
 
     #[test]
@@ -745,6 +746,7 @@ mod tests {
             ("archlinux", "cachyos-desktop-linux-261101.iso", "cachyos"),
             ("linux", "void-live-x86_64-20261002-xfce.iso", "voidlinux"),
             ("windows", "Win11_25H2_English_x64.iso", "windows"),
+            ("windows10", "Win10_22H2_English_x64v1.iso", "windows10"),
             // Marked by the user as something else than the image holds.
             ("fedora", "linuxmint-22.3-cinnamon-64bit.iso", "fedora"),
             ("linux", "FreeBSD-15.0-RELEASE-amd64-disc1.iso", "linux"),

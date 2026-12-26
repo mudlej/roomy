@@ -102,6 +102,7 @@ const LOGOS: &[(&str, &[u8])] = &[
     ("vanillaos", include_bytes!("../data/logos/vanillaos.png")),
     ("voidlinux", include_bytes!("../data/logos/voidlinux.png")),
     ("windows", include_bytes!("../data/logos/windows.png")),
+    ("windows10", include_bytes!("../data/logos/windows10.png")),
     ("zorin", include_bytes!("../data/logos/zorin.png")),
 ];
 

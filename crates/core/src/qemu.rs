@@ -366,6 +366,16 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_10_vm_is_built_like_windows_11() {
+        let mut config = example_config();
+        config.install_image = Some("/isos/windows.iso".into());
+        config.os = "windows".into();
+        let windows_11 = launch_args(&config, false);
+        config.os = "windows10".into();
+        assert_eq!(launch_args(&config, false), windows_11);
+    }
+
+    #[test]
     fn base64_matches_the_standard() {
         let encoded = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"];
         for (length, expected) in encoded.iter().enumerate() {

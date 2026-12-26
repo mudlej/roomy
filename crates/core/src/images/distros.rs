@@ -719,4 +719,20 @@ pub static DISTROS: &[Distro] = &[
             website("https://www.microsoft.com/software-download/windows11"),
         )],
     },
+    Distro {
+        id: "windows10",
+        name: "Windows 10",
+        group: FirstChoices,
+        tagline: "Microsoft’s older system, for programs that need it",
+        about: "Microsoft ended support for Windows 10 in October 2025. Microsoft hands out its installation image on its own page only: choose “Windows 10 (multi-edition ISO)” there, then a language, then the 64-bit download, and pick the downloaded file as the installation image of a new virtual machine. Using Windows needs a licence from Microsoft.",
+        desktop: "Windows",
+        site: "https://www.microsoft.com/windows",
+        editions: &[edition(
+            "Installer",
+            "installer",
+            "",
+            guest::WINDOWS_10,
+            website("https://www.microsoft.com/software-download/windows10ISO"),
+        )],
+    },
 ];

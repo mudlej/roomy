@@ -60,7 +60,7 @@ You need a 64-bit Intel or AMD processor with virtualization turned on.
 
 ## What works in each guest
 
-| | Linux | Windows 11 | FreeBSD |
+| | Linux | Windows 10 and 11 | FreeBSD |
 |---|:---:|:---:|:---:|
 | Sound and network | ✅ | ✅ | ✅ |
 | Pause and suspend | ✅ | ✅ | ✅ |

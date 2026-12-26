@@ -126,8 +126,9 @@ impl GuestSystem {
 
     pub fn needs(&self) -> Option<String> {
         self.smallest.map(|Size { cpus, memory_gb, disk_gb }| {
+            let processors = if cpus == 1 { "processor" } else { "processors" };
             format!(
-                "{} needs at least {cpus} processors, {memory_gb} GB of memory and a {disk_gb} GB disk.",
+                "{} needs at least {cpus} {processors}, {memory_gb} GB of memory and a {disk_gb} GB disk.",
                 self.label
             )
         })
@@ -231,7 +232,7 @@ pub const FREEBSD: GuestSystem = GuestSystem {
 
 pub const WINDOWS: GuestSystem = GuestSystem {
     id: "windows",
-    label: "Windows",
+    label: "Windows 11",
     family: Family::Windows,
     // The virtio-win project publishes no checksum for it, so roomy does not fetch it itself.
     install_helpers: Some(Install::Download(
@@ -253,7 +254,15 @@ pub const WINDOWS: GuestSystem = GuestSystem {
     ],
 };
 
-pub const SYSTEMS: [GuestSystem; 8] = [LINUX, ARCH_LINUX, DEBIAN, FEDORA, OPENSUSE, UBUNTU, FREEBSD, WINDOWS];
+pub const WINDOWS_10: GuestSystem = GuestSystem {
+    id: "windows10",
+    label: "Windows 10",
+    smallest: Some(Size { cpus: 1, memory_gb: 2, disk_gb: 32 }),
+    ..WINDOWS
+};
+
+pub const SYSTEMS: [GuestSystem; 9] =
+    [LINUX, ARCH_LINUX, DEBIAN, FEDORA, OPENSUSE, UBUNTU, FREEBSD, WINDOWS, WINDOWS_10];
 
 pub fn known(id: &str) -> Option<GuestSystem> {
     SYSTEMS.into_iter().find(|system| system.id == id)
@@ -313,7 +322,7 @@ mod tests {
         assert_eq!(
             chosen("plan9").unwrap_err().message(),
             "Roomy does not know a guest system called 'plan9'; it knows: linux, archlinux, debian, fedora, \
-             opensuse, ubuntu, freebsd, windows"
+             opensuse, ubuntu, freebsd, windows, windows10"
         );
         assert_eq!(LINUX.install_helpers, None);
         assert!(generic_install_advice().contains("spice-vdagent"));
@@ -381,14 +390,32 @@ mod tests {
     #[test]
     fn a_windows_guest_gets_its_helpers_from_a_download_and_says_what_it_needs() {
         assert!(WINDOWS.is_windows() && !FREEBSD.is_windows());
+        assert_eq!((WINDOWS.id, WINDOWS.label), ("windows", "Windows 11"));
         assert!(matches!(WINDOWS.install_helpers, Some(Install::Download(address)) if address.starts_with("https://")));
         assert_eq!(
             WINDOWS.limits().unwrap(),
-            "Not available in a Windows guest: GPU acceleration, shared folders, screen resizing."
+            "Not available in a Windows 11 guest: GPU acceleration, shared folders, screen resizing."
         );
         assert!(WINDOWS.offers(Feature::Clipboard));
-        assert_eq!(WINDOWS.needs().unwrap(), "Windows needs at least 2 processors, 4 GB of memory and a 64 GB disk.");
+        assert_eq!(
+            WINDOWS.needs().unwrap(),
+            "Windows 11 needs at least 2 processors, 4 GB of memory and a 64 GB disk."
+        );
         assert_eq!(FEDORA.needs(), None);
+
+        assert!(WINDOWS_10.is_windows());
+        assert_eq!((WINDOWS_10.id, WINDOWS_10.label), ("windows10", "Windows 10"));
+        assert_eq!(
+            WINDOWS_10.limits().unwrap(),
+            "Not available in a Windows 10 guest: GPU acceleration, shared folders, screen resizing."
+        );
+        assert_eq!((WINDOWS_10.helpers, WINDOWS_10.lacks), (WINDOWS.helpers, WINDOWS.lacks));
+        assert_eq!(WINDOWS_10.install_helpers, WINDOWS.install_helpers);
+        assert_eq!(
+            WINDOWS_10.needs().unwrap(),
+            "Windows 10 needs at least 1 processor, 2 GB of memory and a 32 GB disk."
+        );
+        assert_eq!(known("windows10"), Some(WINDOWS_10));
     }
 
     #[test]
