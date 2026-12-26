@@ -1,6 +1,7 @@
 //! The main window: the list of virtual machines.
 
 use crate::machine::Machine;
+use crate::update::Updater;
 use crate::{Context, create, doctor, downloads, hostkey};
 use adw::prelude::*;
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango};
@@ -672,6 +673,7 @@ pub struct Library {
     rows: RefCell<Vec<Row>>,
     machines: RefCell<Vec<Rc<Machine>>>,
     refreshing: Cell<bool>,
+    updater: Option<Rc<Updater>>,
     /// The doctor's last verdict, for roomy's own test runs.
     pub doctor_verdict: RefCell<Option<String>>,
 }
@@ -740,6 +742,7 @@ impl Library {
             .content(&toolbar)
             .build();
 
+        let updater = crate::update::attach(context, app, &window, &toolbar, &menu, &toasts);
         let library = Rc::new(Library {
             context: context.clone(),
             app: app.clone(),
@@ -750,6 +753,7 @@ impl Library {
             rows: RefCell::new(Vec::new()),
             machines: RefCell::new(Vec::new()),
             refreshing: Cell::new(false),
+            updater,
             doctor_verdict: RefCell::new(None),
         });
 
@@ -795,6 +799,10 @@ impl Library {
 
     pub fn window(&self) -> &adw::ApplicationWindow {
         &self.window
+    }
+
+    pub fn updater(&self) -> Option<&Rc<Updater>> {
+        self.updater.as_ref()
     }
 
     fn tell(&self, message: &str) {

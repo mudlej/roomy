@@ -283,12 +283,7 @@ impl Folder {
     /// Takes the folder's lock, which whoever runs or takes apart the VM holds for as long as
     /// that lasts. `Ok(None)` when someone else holds it. The lock goes with the returned file.
     pub fn try_lock(&self) -> Result<Option<File>> {
-        let path = self.lock_path();
-        let file =
-            File::options().create(true).append(true).open(&path).context(format!("cannot open {}", path.display()))?;
-        // SAFETY: flock on a descriptor we own; the lock is released when the file is closed.
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        Ok(locked.then_some(file))
+        try_lock(&self.lock_path())
     }
 
     /// Takes the folder's lock like `try_lock`, giving a supervisor that is finishing time to let
@@ -503,6 +498,15 @@ fn folder_name(name: &str) -> String {
         "" => "vm".to_owned(),
         other => other.to_owned(),
     }
+}
+
+/// Takes the lock at `path`. `Ok(None)` when someone else holds it. It goes with the returned file.
+pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
+    let file =
+        File::options().create(true).append(true).open(path).context(format!("cannot open {}", path.display()))?;
+    // SAFETY: flock on a descriptor we own; the lock is released when the file is closed.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    Ok(locked.then_some(file))
 }
 
 /// Writes a file so that a crash leaves either the old or the new content, never a mix.

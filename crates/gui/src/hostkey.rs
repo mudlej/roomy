@@ -51,7 +51,8 @@ pub fn pressed(controller: &gtk::EventControllerKey, (key, modifiers): Combinati
 fn keep(context: &Context, combination: Combination) -> Result<(), String> {
     let (key, modifiers) = combination;
     let host_key = (combination != DEFAULT).then(|| gtk::accelerator_name(key, modifiers).to_string());
-    preferences::save(&context.library, &Preferences { host_key }).map_err(|e| e.to_string())?;
+    let chosen = Preferences { host_key, ..preferences::load(&context.library) };
+    preferences::save(&context.library, &chosen).map_err(|e| e.to_string())?;
     context.host_key.set(combination);
     Ok(())
 }

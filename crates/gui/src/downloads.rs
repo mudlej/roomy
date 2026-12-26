@@ -68,6 +68,11 @@ impl Shared {
     fn progress(&self, key: Key) -> Option<Progress> {
         self.downloads.borrow().get(&key).map(Download::progress)
     }
+
+    /// Stops every download. What has arrived is kept, and the next try carries on from there.
+    pub fn stop_all(&self) {
+        self.downloads.borrow().values().for_each(Download::stop);
+    }
 }
 
 const LOGOS: &[(&str, &[u8])] = &[

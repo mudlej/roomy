@@ -1,4 +1,12 @@
 #!/bin/sh
-# Stand-in for curl in tests: there is no network, so every address is answered as missing.
+# Stand-in for curl in tests: there is no network. An address is answered with the file a test
+# saved for it under web/ next to the stand-ins' folder, and as missing otherwise.
+for arg; do url="$arg"; done
+while [ $# -gt 0 ]; do [ "$1" = --output ] && out="$2"; shift; done
+saved="$(dirname "$0")/../web/${url#https://}"
+if [ -n "$out" ] && [ -f "$saved" ]; then
+    cat "$saved" > "$out"
+    exit 0
+fi
 echo "curl: (22) The requested URL returned error: 404" >&2
 exit 22

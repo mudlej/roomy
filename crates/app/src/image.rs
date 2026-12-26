@@ -7,6 +7,7 @@ use roomy_core::images::download::{Download, Progress};
 use roomy_core::images::{self, Curl, DISTROS, Distro, Group, Image, Remembering, resolve_all, size_words};
 use roomy_core::{Result, err};
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-fn fail(message: impl std::fmt::Display) -> ExitCode {
+pub(crate) fn fail(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("roomy: {message}");
     ExitCode::from(EXIT_PROBLEMS)
 }
@@ -119,6 +120,17 @@ fn get(system: &str, edition: Option<&str>) -> ExitCode {
         Ok(download) => download,
         Err(e) => return fail(e),
     };
+    match watch(&download) {
+        Ok(path) => {
+            println!("Saved and checked: {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(why),
+    }
+}
+
+/// Shows a download's progress on a terminal until it ends, and returns where the file was saved.
+pub(crate) fn watch(download: &Download) -> std::result::Result<PathBuf, String> {
     let live = std::io::stdout().is_terminal();
     let mut shown = Instant::now() - Duration::from_secs(1);
     loop {
@@ -141,12 +153,9 @@ fn get(system: &str, edition: Option<&str>) -> ExitCode {
                 print!("\r\x1b[2K");
             }
             return match progress {
-                Progress::Done(path) => {
-                    println!("Saved and checked: {}", path.display());
-                    ExitCode::SUCCESS
-                }
-                Progress::Failed(why) => fail(why),
-                _ => fail("the download was stopped; run the same command again to carry on"),
+                Progress::Done(path) => Ok(path),
+                Progress::Failed(why) => Err(why),
+                _ => Err("the download was stopped; run the same command again to carry on".into()),
             };
         }
         std::thread::sleep(Duration::from_millis(100));

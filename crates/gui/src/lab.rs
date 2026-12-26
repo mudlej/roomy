@@ -11,6 +11,8 @@
 //!   open       contains `downloads` or `downloads:<system>`: open the download window (showing
 //!              that system). `shot` then also saves `<name>-downloads.png`. Or `create:<guest
 //!              system>`: open the "New Virtual Machine" dialog as an image of that system leads to it
+//!   update     contains `check` or `daily`: choose that entry about updates in the menu. Or `press`:
+//!              press the button on the bar that offers an update
 //!   info       contains a VM's name: open that row's details popover, so a `shot` taken afterwards shows it
 //!   stop       quit
 //!
@@ -186,6 +188,14 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
                     library.new_vm_from(Some((PathBuf::from("/lab/installation-image.iso"), system)));
                 }
             }
+            if let Some(what) = take("update") {
+                match (what.as_str(), library.updater()) {
+                    ("check", _) => ActionGroupExt::activate_action(library.window(), "check-for-updates", None),
+                    ("daily", _) => ActionGroupExt::activate_action(library.window(), "daily-update-check", None),
+                    ("press", Some(updater)) => updater.press(),
+                    _ => notes.push(format!("update: cannot {what}")),
+                }
+            }
             if let (Some(action), Some(machine)) = (take("action"), &machine) {
                 if action == "close-dialog" {
                     if let Some(dialog) = machine.window().visible_dialog() {
@@ -232,6 +242,7 @@ pub fn run(app: &adw::Application, library: &Rc<Library>, dir: PathBuf) {
             });
             let facts = json!({
                 "t": at,
+                "update": library.updater().and_then(|updater| updater.shown()),
                 "doctor": library.doctor_verdict.borrow().clone(),
                 "toolkit": format!("GTK {}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version()),
                 "renderer": library.window().renderer().map(|renderer| renderer.type_().name().to_owned()),

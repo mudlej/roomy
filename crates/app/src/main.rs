@@ -1,6 +1,7 @@
 //! The `roomy` command.
 
 mod image;
+mod update;
 mod vm;
 
 use roomy_core::doctor::{self, Report};
@@ -56,6 +57,10 @@ Usage:
       against its project's checksum. Run it again to carry on an
       interrupted download.
 
+  roomy update
+      Replace this roomy with the newest release, when roomy is the single
+      file from the releases page. Running virtual machines are not affected.
+
   roomy --version
   roomy --help
 ";
@@ -78,6 +83,7 @@ fn main() -> ExitCode {
         "setup" => run_setup(rest),
         "vm" => vm::run(rest),
         "image" => image::run(rest),
+        "update" => update::run(rest),
         "supervise" => vm::supervise(rest),
         "--version" | "-V" => {
             println!("roomy {}", env!("CARGO_PKG_VERSION"));

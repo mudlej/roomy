@@ -23,6 +23,7 @@ pub mod supervisor;
 mod test_support;
 mod time;
 pub mod tpm;
+pub mod update;
 pub mod usage;
 pub mod vm;
 

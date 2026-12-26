@@ -16,7 +16,8 @@ about two and a half minutes:   just lab-gui quick
 A short run of only the pointer and clipboard checks, which install a bare
 graphical session in the guest, about four minutes:   just lab-gui desktop
 The single-file release (just appimage), built and then put through
-the quick checks in place of the separate programs:   just lab-gui appimage
+the quick checks in place of the separate programs, and through an update
+to a pretend newer release:   just lab-gui appimage
 That same file tried on another distribution, inside a box of it (see
 distrobox.ini), where roomy must first install what it needs:   just lab-distro
 """
@@ -70,7 +71,7 @@ def stop_windows():
 class Window:
     """A running roomy window in test mode."""
 
-    def __init__(self, name, vm=None, seconds=900, extra_env=None):
+    def __init__(self, name, vm=None, seconds=900, extra_env=None, program=None):
         self.name = name
         self.dir = ec.OUT / name
         self.dir.mkdir(parents=True)
@@ -80,7 +81,7 @@ class Window:
             env["ROOMY_GUI_LAB_VM"] = str(vm)
         self.output = open(ec.OUT / f"{name}-window.log", "w")
         # Started the way a user would: the roomy command opens the window.
-        self.process = subprocess.Popen([str(ec.ROOMY)], env=env, stdout=self.output, stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen([str(program or ec.ROOMY)], env=env, stdout=self.output, stderr=subprocess.STDOUT)
         WINDOWS.append(self.process)
 
     def facts(self):
@@ -205,6 +206,95 @@ def download_window(system="fedora"):
             expect(d, d["facts"].get("selected") == system, f"the download window does not show {system}")
             expect(d, len(found) == len(editions) and found, f"not every edition of {system} was found. See facts")
             expect(d, d["shot"], "the window did not take a picture when asked")
+        finally:
+            d["window"] = window.stop()
+        expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")
+
+
+# Stands in for curl during the update step: nothing is asked of GitHub, and no real release is needed.
+PRETEND_CURL = """#!/bin/sh
+for arg; do url="$arg"; done
+while [ $# -gt 0 ]; do [ "$1" = --output ] && out="$2"; shift; done
+case "$url" in
+  */releases/latest) echo '{"tag_name":"v9999.0.0"}' > "$out" ;;
+  */v9999.0.0/SHA256SUMS) (cd "$PUBLISHED" && sha256sum roomy-x86_64.AppImage) > "$out" ;;
+  */v9999.0.0/roomy-x86_64.AppImage) cat "$PUBLISHED/roomy-x86_64.AppImage" > "$out" ;;
+  *) echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+esac
+"""
+
+
+def update_offer():
+    """The single file updates itself: a copy of it is offered a pretend release, installs it and starts again as it."""
+    with step("window:update") as d:
+        place = ec.OUT / "update-files"
+        (place / "bin").mkdir(parents=True)
+        (place / "published").mkdir()
+        copy = place / SINGLE_FILE.name
+        shutil.copy2(SINGLE_FILE, copy)
+        shutil.copy2(SINGLE_FILE, place / "published" / SINGLE_FILE.name)
+        (place / "bin" / "curl").write_text(PRETEND_CURL)
+        (place / "bin" / "curl").chmod(0o755)
+        before = copy.stat().st_ino
+        # Its own cache folder: the pretend release must not be remembered as the newest real one.
+        window = Window("update", seconds=120, program=copy, extra_env={
+            "PATH": f"{place / 'bin'}:{os.environ['PATH']}", "PUBLISHED": str(place / "published"),
+            "XDG_CACHE_HOME": str(place / "cache")})
+
+        def until(condition, timeout=30):
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < timeout and window.alive() and not condition():
+                time.sleep(0.25)
+            return condition()
+
+        def bar():
+            return window.facts().get("update") or ""
+
+        def runs_from_the_copy():
+            """Whether a program runs from the file that is at the copy's path now, not from the one it replaced."""
+            now = copy.stat()
+            for exe in Path("/proc").glob("[0-9]*/exe"):
+                try:
+                    runs = exe.stat()
+                except OSError:
+                    continue
+                if (runs.st_dev, runs.st_ino) == (now.st_dev, now.st_ino):
+                    return True
+            return False
+        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "roomy" / "preferences.toml"
+
+        def daily_is_off():
+            return preferences.is_file() and "no_update_check = true" in preferences.read_text()
+        try:
+            window.wait_for_facts()
+            d["quiet_at_start"] = bar() == ""
+            d["ran_from_the_old_file"] = runs_from_the_copy()
+            window.tell("update", "daily")
+            d["daily_switched_off"] = until(daily_is_off, timeout=5)
+            window.tell("update", "daily")
+            d["daily_switched_on"] = until(lambda: not daily_is_off(), timeout=5)
+            window.tell("update", "check")
+            d["offered"] = until(lambda: "9999.0.0 is available" in bar())
+            d["shot"] = window.shot("offered")
+            window.tell("update", "press")
+            d["installed"] = until(lambda: "9999.0.0 is installed" in bar())
+            d["bar"] = bar()
+            d["file_replaced"] = copy.stat().st_ino != before and copy.read_bytes() == SINGLE_FILE.read_bytes()
+            d["left_beside_it"] = sorted(p.name for p in place.iterdir() if p.name.startswith("."))
+            d["new_file_ran_too_early"] = runs_from_the_copy()
+            at = window.facts().get("t", 0)
+            window.tell("update", "press")
+            d["restarted"] = until(lambda: window.facts().get("t", at) < at and bar() == "")
+            d["runs_from_the_new_file"] = runs_from_the_copy()
+            expect(d, d["quiet_at_start"], "a test run looked for updates without being asked")
+            expect(d, d["daily_switched_off"] and d["daily_switched_on"], "the menu's daily switch was not kept")
+            expect(d, d["offered"], "the window did not offer the newer release")
+            expect(d, d["installed"], f"the window did not install the newer release: {d['bar']}")
+            expect(d, d["file_replaced"], "the single file was not replaced by the release")
+            expect(d, not d["left_beside_it"], "the update left files beside the single file")
+            expect(d, d["restarted"], "the window did not start again after the update")
+            expect(d, d["ran_from_the_old_file"] and not d["new_file_ran_too_early"] and d["runs_from_the_new_file"],
+                   "the window that started again does not run from the release")
         finally:
             d["window"] = window.stop()
         expect(d, d["window"]["exit_status"] == 0, "the window did not exit cleanly")
@@ -717,6 +807,8 @@ def run_checks():
     if not QUICK:
         empty_library()
     download_window()
+    if APPIMAGE:
+        update_offer()
     with step("prepare"):
         ec.require_base_image()
         key, key_pub = ec.new_key(ec.WORK)

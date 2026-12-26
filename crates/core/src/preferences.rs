@@ -13,6 +13,9 @@ pub struct Preferences {
     /// (`<Control><Alt>g`). `None` is roomy's own choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_key: Option<String>,
+    /// Set once the user switched off the daily look for a newer roomy.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_update_check: bool,
 }
 
 fn file(library: &Path) -> PathBuf {
@@ -42,7 +45,7 @@ mod tests {
         let dir = crate::test_support::TempDir::new("preferences");
         let library = dir.join("roomy/library.toml");
         assert_eq!(load(&library), Preferences::default());
-        let chosen = Preferences { host_key: Some("<Control><Alt>h".to_owned()) };
+        let chosen = Preferences { host_key: Some("<Control><Alt>h".to_owned()), no_update_check: true };
         save(&library, &chosen).unwrap();
         assert_eq!(load(&library), chosen);
         assert!(dir.join("roomy/preferences.toml").is_file());

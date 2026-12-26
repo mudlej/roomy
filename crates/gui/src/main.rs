@@ -27,6 +27,7 @@ mod library;
 mod machine;
 mod screen;
 mod settings;
+mod update;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -50,6 +51,8 @@ pub struct Context {
     pub host_key: std::cell::Cell<hostkey::Combination>,
     /// The text on this computer's clipboard that a guest copied, if one did.
     pub guest_copy: std::cell::RefCell<Option<gtk::gdk::ContentProvider>>,
+    /// Set when the program should start again once it has quit, after an update.
+    pub restart: std::cell::Cell<bool>,
 }
 
 /// The `roomy` command: named by whoever started us, else next to this program, else on the PATH.
@@ -160,6 +163,7 @@ fn main() -> glib::ExitCode {
             downloads: downloads::Shared::default(),
             host_key: std::cell::Cell::new(hostkey::DEFAULT),
             guest_copy: Default::default(),
+            restart: Default::default(),
         }),
         (None, _) => {
             eprintln!("roomy-gui: cannot find the 'roomy' command it belongs to. Start the window with 'roomy'");
@@ -185,6 +189,7 @@ fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     let stored_host_key = roomy_core::preferences::load(&context.library).host_key;
     let main_window: RefCell<Option<Rc<library::Library>>> = RefCell::new(None);
+    let quitting = context.clone();
     app.connect_activate(move |app| {
         if let Some(open) = main_window.borrow().as_ref() {
             open.window().present();
@@ -201,5 +206,12 @@ fn main() -> glib::ExitCode {
         main_window.replace(Some(library));
     });
     // Our own arguments are handled above. GTK gets none.
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if quitting.restart.get() {
+        use std::os::unix::process::CommandExt;
+        // Replaces this process, which lets go of the application's name before the new one asks for it.
+        let error = std::process::Command::new(&quitting.roomy_program).exec();
+        eprintln!("roomy-gui: cannot start roomy again: {error}");
+    }
+    code
 }
