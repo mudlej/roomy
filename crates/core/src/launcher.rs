@@ -11,10 +11,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The application's name towards the desktop; launcher entry and icon are filed under it.
-pub const APP_ID: &str = "com.mudlej.Roomy";
+pub const APP_ID: &str = "com.mudlej.roomy";
+/// The name up to 0.3.0. Its entry would be a second Roomy in the menu after an update.
+const OLD_ID: &str = "com.mudlej.Roomy";
 
-const ICON: &str = include_str!("../../../packaging/com.mudlej.Roomy.svg");
-const ENTRY: &str = include_str!("../../../packaging/com.mudlej.Roomy.desktop");
+const ICON: &str = include_str!("../../../packaging/com.mudlej.roomy.svg");
+const ENTRY: &str = include_str!("../../../packaging/com.mudlej.roomy.desktop");
 /// Marks an entry as written here, and so as one that may be rewritten here.
 const OURS: &str = "X-Roomy-SingleFile=true";
 
@@ -36,16 +38,26 @@ pub fn keep_for_user(file: &Path) -> io::Result<()> {
 /// Nothing is written where roomy is also installed as a package (an entry in `system_dirs`),
 /// and an entry of the same name that the user made themselves is left as it is.
 pub fn keep(data_home: &Path, system_dirs: &[PathBuf], file: &Path) -> io::Result<()> {
+    let icons = data_home.join("icons/hicolor/scalable/apps");
+    let old_entry = data_home.join("applications").join(format!("{OLD_ID}.desktop"));
+    if std::fs::read_to_string(&old_entry).is_ok_and(|existing| is_ours(&existing)) {
+        std::fs::remove_file(&old_entry)?;
+        let _ = std::fs::remove_file(icons.join(format!("{OLD_ID}.svg")));
+    }
     let entry_in = |dir: &Path| dir.join("applications").join(format!("{APP_ID}.desktop"));
     if system_dirs.iter().any(|dir| dir != data_home && entry_in(dir).exists()) {
         return Ok(());
     }
     let entry = entry_in(data_home);
-    if std::fs::read_to_string(&entry).is_ok_and(|existing| !existing.lines().any(|line| line == OURS)) {
+    if std::fs::read_to_string(&entry).is_ok_and(|existing| !is_ours(&existing)) {
         return Ok(());
     }
     write_if_different(&entry, &entry_for(file))?;
-    write_if_different(&data_home.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg")), ICON)
+    write_if_different(&icons.join(format!("{APP_ID}.svg")), ICON)
+}
+
+fn is_ours(entry: &str) -> bool {
+    entry.lines().any(|line| line == OURS)
 }
 
 /// The packaged entry, starting `file` instead of an installed `roomy`.
@@ -102,14 +114,14 @@ mod tests {
     fn the_menu_entry_follows_the_file_and_brings_the_icon() {
         let dir = TempDir::new("launcher");
         let (home, system) = (dir.join("home"), vec![dir.join("usr/share")]);
-        let entry = home.join("applications/com.mudlej.Roomy.desktop");
-        let icon = home.join("icons/hicolor/scalable/apps/com.mudlej.Roomy.svg");
+        let entry = home.join("applications/com.mudlej.roomy.desktop");
+        let icon = home.join("icons/hicolor/scalable/apps/com.mudlej.roomy.svg");
 
         keep(&home, &system, Path::new("/home/me/Downloads/roomy-x86_64.AppImage")).unwrap();
         let text = std::fs::read_to_string(&entry).unwrap();
         assert!(text.contains("\nExec=\"/home/me/Downloads/roomy-x86_64.AppImage\"\n"), "{text}");
         assert!(text.contains("\nTryExec=/home/me/Downloads/roomy-x86_64.AppImage\n"), "{text}");
-        assert!(text.contains("\nIcon=com.mudlej.Roomy\n"), "{text}");
+        assert!(text.contains("\nIcon=com.mudlej.roomy\n"), "{text}");
         assert!(std::fs::read_to_string(&icon).unwrap().contains("<svg"));
 
         // The file was moved and started from its new place.
@@ -123,7 +135,7 @@ mod tests {
     fn an_installed_roomy_or_an_entry_of_the_users_own_is_left_alone() {
         let dir = TempDir::new("launcher");
         let (home, system) = (dir.join("home"), vec![dir.join("usr/share")]);
-        let entry = home.join("applications/com.mudlej.Roomy.desktop");
+        let entry = home.join("applications/com.mudlej.roomy.desktop");
         let file = Path::new("/home/me/roomy.AppImage");
 
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
@@ -132,11 +144,30 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), "[Desktop Entry]\nExec=my-own-wrapper\n");
         std::fs::remove_file(&entry).unwrap();
 
-        let packaged = system[0].join("applications/com.mudlej.Roomy.desktop");
+        let packaged = system[0].join("applications/com.mudlej.roomy.desktop");
         std::fs::create_dir_all(packaged.parent().unwrap()).unwrap();
         std::fs::write(&packaged, "[Desktop Entry]\n").unwrap();
         keep(&home, &system, file).unwrap();
         assert!(!entry.exists());
+    }
+
+    #[test]
+    fn the_entry_under_the_old_name_is_replaced_unless_it_is_the_users_own() {
+        let dir = TempDir::new("launcher");
+        let home = dir.join("home");
+        let old = home.join("applications/com.mudlej.Roomy.desktop");
+        let old_icon = home.join("icons/hicolor/scalable/apps/com.mudlej.Roomy.svg");
+        let file = Path::new("/home/me/roomy.AppImage");
+        write_if_different(&old, &entry_for(file)).unwrap();
+        write_if_different(&old_icon, ICON).unwrap();
+
+        keep(&home, &[], file).unwrap();
+        assert!(!old.exists() && !old_icon.exists());
+        assert!(home.join("applications/com.mudlej.roomy.desktop").exists());
+
+        std::fs::write(&old, "[Desktop Entry]\nExec=my-own-wrapper\n").unwrap();
+        keep(&home, &[], file).unwrap();
+        assert!(old.exists());
     }
 
     #[test]

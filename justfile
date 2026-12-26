@@ -62,7 +62,7 @@ appimage: build
     tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
     runtime_version=20251108
     runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-    id=com.mudlej.Roomy
+    id=com.mudlej.roomy
     programs="${ROOMY_APPIMAGE_PROGRAMS:-{{ root }}/target/release}"
     appdir="{{ dist }}/AppDir"
     out="{{ dist }}/roomy-x86_64.AppImage"

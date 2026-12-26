@@ -681,10 +681,10 @@ def package():
         d["tail"] = sh(["tail", "-n", "15", str(ec.OUT / "package.log")])["out"]
         packages = sorted(dest.glob("roomy-*.pkg.tar.*")) if dest.is_dir() else []
         d["contents"] = sh(["pacman", "-Qlp", str(packages[0])])["out"] if packages else ""
-        d["desktop_file"] = sh("desktop-file-validate packaging/com.mudlej.Roomy.desktop 2>&1")["out"].strip()
+        d["desktop_file"] = sh("desktop-file-validate packaging/com.mudlej.roomy.desktop 2>&1")["out"].strip()
         expect(d, r["rc"] == 0 and packages, "the package could not be built. See package.log")
-        for path in ("/usr/bin/roomy", "/usr/bin/roomy-gui", "/usr/share/applications/com.mudlej.Roomy.desktop",
-                     "/usr/share/icons/hicolor/scalable/apps/com.mudlej.Roomy.svg"):
+        for path in ("/usr/bin/roomy", "/usr/bin/roomy-gui", "/usr/share/applications/com.mudlej.roomy.desktop",
+                     "/usr/share/icons/hicolor/scalable/apps/com.mudlej.roomy.svg"):
             expect(d, path in d["contents"], f"the package lacks {path}")
 
 
