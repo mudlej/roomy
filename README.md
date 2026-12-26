@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="packaging/com.mudlej.Roomy.svg" width="110" alt="Roomy logo"/>
+<img src="https://cdn.jsdelivr.net/gh/mudlej/roomy@9b91f857001e7242908f0b7d601162df30ac3f0e/packaging/com.mudlej.Roomy.svg" width="110" alt="Roomy logo"/>
 
 # Roomy
 
@@ -14,7 +14,7 @@ Run Linux, Windows 11 and FreeBSD in a window on your Linux computer. Made by [M
 
 </div>
 
-<img src="docs/screenshots/list-and-guest.png" width="100%" alt="Roomy's list of virtual machines with their processor, memory and disk use, next to the window of a running Fedora KDE guest">
+<img src="https://cdn.jsdelivr.net/gh/mudlej/roomy@9b91f857001e7242908f0b7d601162df30ac3f0e/docs/screenshots/list-and-guest.png" width="100%" alt="Roomy's list of virtual machines with their processor, memory and disk use, next to the window of a running Fedora KDE guest">
 
 ## Install
 
@@ -53,8 +53,8 @@ You need a 64-bit Intel or AMD processor with virtualization turned on.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/settings-hardware.png" alt="Creating a virtual machine: name, guest system, installation image, and sliders for processors, memory and disk"></td>
-    <td width="50%"><img src="docs/screenshots/settings-features.png" alt="Creating a virtual machine: GPU acceleration, network, clipboard and microphone switches, and a shared folder with its place in the guest"></td>
+    <td width="50%"><img src="https://cdn.jsdelivr.net/gh/mudlej/roomy@9b91f857001e7242908f0b7d601162df30ac3f0e/docs/screenshots/settings-hardware.png" alt="Creating a virtual machine: name, guest system, installation image, and sliders for processors, memory and disk"></td>
+    <td width="50%"><img src="https://cdn.jsdelivr.net/gh/mudlej/roomy@9b91f857001e7242908f0b7d601162df30ac3f0e/docs/screenshots/settings-features.png" alt="Creating a virtual machine: GPU acceleration, network, clipboard and microphone switches, and a shared folder with its place in the guest"></td>
   </tr>
 </table>
 
