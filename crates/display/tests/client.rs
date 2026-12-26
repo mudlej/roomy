@@ -25,11 +25,13 @@ impl MockQemu {
         let theirs_fd = theirs.as_raw_fd();
         let mut command = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock-qemu-display"));
         command.arg("3").arg(&log);
-        // SAFETY: dup2 is async-signal-safe; it hands the child its socket as descriptor 3.
+        // SAFETY: dup2 and fcntl are async-signal-safe. They hand the child its socket as descriptor 3.
         unsafe {
-            command.pre_exec(
-                move || if libc::dup2(theirs_fd, 3) == 3 { Ok(()) } else { Err(std::io::Error::last_os_error()) },
-            );
+            command.pre_exec(move || {
+                // A socket that already is descriptor 3 would close when the program starts: keep it open.
+                let handed = if theirs_fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(theirs_fd, 3) };
+                if handed < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
         }
         let child = command.spawn().unwrap();
         (MockQemu { child, log }, ours.into())
