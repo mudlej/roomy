@@ -112,11 +112,11 @@ impl Report {
         let warnings = self.count(Status::Warning);
         let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         match (failed, warnings) {
-            (0, 0) => "Everything roomy needs is working.".to_owned(),
-            (0, w) => format!("roomy can run virtual machines. {} unavailable.", plural(w, "optional feature")),
-            (f, 0) => format!("roomy cannot run virtual machines yet: {} to fix.", plural(f, "problem")),
+            (0, 0) => "Everything Roomy needs is working.".to_owned(),
+            (0, w) => format!("Roomy can run virtual machines. {} unavailable.", plural(w, "optional feature")),
+            (f, 0) => format!("Roomy cannot run virtual machines yet: {} to fix.", plural(f, "problem")),
             (f, w) => format!(
-                "roomy cannot run virtual machines yet: {} to fix. {} also unavailable.",
+                "Roomy cannot run virtual machines yet: {} to fix. {} also unavailable.",
                 plural(f, "problem"),
                 plural(w, "optional feature")
             ),
@@ -126,7 +126,7 @@ impl Report {
     /// The whole report as plain text, made to be pasted into a bug report or a search engine.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "roomy doctor report");
+        let _ = writeln!(out, "Roomy doctor report");
         let _ = writeln!(out, "Generated: {} UTC", self.generated_utc);
         let width = self.facts.iter().map(|(name, _)| name.len()).max().unwrap_or(0) + 1;
         for (name, value) in &self.facts {
@@ -174,7 +174,7 @@ impl Report {
 pub fn run(env: &Env) -> Report {
     let os = host::os_release(env);
     let mut facts = vec![
-        ("roomy", env!("CARGO_PKG_VERSION").to_owned()),
+        ("Roomy", env!("CARGO_PKG_VERSION").to_owned()),
         ("System", os.pretty_name.clone()),
         ("Kernel", host::kernel_release(env)),
     ];
@@ -228,7 +228,7 @@ pub fn run(env: &Env) -> Report {
         (Some(_), Err(e)) => {
             let summary = format!("cannot create a working directory in {}: {e}", env.runtime_dir.display());
             checks.push(Check::new("vm-start", "Starting a virtual machine", Status::Failed, summary).fix(
-                "roomy keeps control sockets in your session's runtime directory (XDG_RUNTIME_DIR). Make sure you \
+                "Roomy keeps control sockets in your session's runtime directory (XDG_RUNTIME_DIR). Make sure you \
                  are in a normal login session and that directory is writable.",
             ));
             checks.extend(skipped_trials("no working directory"));
@@ -257,9 +257,9 @@ pub const WINDOW_PROGRAM: &str = "roomy-gui";
 /// that the graphical libraries it needs load. Never blocks running VMs,
 /// which work from the command line regardless.
 pub fn check_window(program: Option<&Path>) -> Check {
-    const TITLE: &str = "roomy's window";
+    const TITLE: &str = "Roomy's window";
     let reinstall = || {
-        format!("Reinstall roomy; virtual machines can still be used with '{} vm' commands meanwhile.", roomy_command())
+        format!("Reinstall Roomy; virtual machines can still be used with '{} vm' commands meanwhile.", roomy_command())
     };
     let Some(program) = program else {
         return Check::new(
@@ -320,10 +320,10 @@ const WINDOWS_CLIPBOARD_QEMU: Version = Version { major: 10, minor: 1, micro: 3 
 /// sound outputs and devices separately, and QEMU names the first one it misses.
 fn missing_piece(log: &str) -> Option<String> {
     if log.contains("Display 'dbus' is not available") {
-        return Some("its D-Bus display module, which roomy shows the screen through".to_owned());
+        return Some("its D-Bus display module, which Roomy shows the screen through".to_owned());
     }
     if log.contains("audio driver") && log.contains("dbus") {
-        return Some("its D-Bus audio module, which roomy plays sound through".to_owned());
+        return Some("its D-Bus audio module, which Roomy plays sound through".to_owned());
     }
     let device = log.lines().find_map(|line| {
         let before = line.strip_suffix("' is not a valid device model name")?;
@@ -386,9 +386,9 @@ fn check_qemu(env: &Env) -> (Check, Option<(PathBuf, Version)>) {
                 "qemu",
                 TITLE,
                 Status::Failed,
-                format!("version {version} is too old; roomy needs {MIN_QEMU} or newer"),
+                format!("version {version} is too old; Roomy needs {MIN_QEMU} or newer"),
             )
-            .fix("Update your system. If your distribution does not offer a newer QEMU, roomy cannot run on it yet.");
+            .fix("Update your system. If your distribution does not offer a newer QEMU, Roomy cannot run on it yet.");
             (check, None)
         }
         Err(why) => {
@@ -406,7 +406,7 @@ fn check_downloads(env: &Env) -> Check {
             "downloads",
             TITLE,
             Status::Warning,
-            "curl is not installed, so roomy cannot download installation images",
+            "curl is not installed, so Roomy cannot download installation images",
         )
         .fix_by_setup(""),
     }
@@ -469,13 +469,13 @@ fn check_devices(trial: &Trial) -> Check {
         &[],
     );
     if outcome.started {
-        Check::new(id, title, Status::Ok, "QEMU accepts roomy's display, audio and clipboard configuration")
+        Check::new(id, title, Status::Ok, "QEMU accepts Roomy's display, audio and clipboard configuration")
     } else if let Some(piece) = missing_piece(&outcome.log) {
         Check::new(id, title, Status::Failed, format!("QEMU is installed without {piece}"))
             .fix_by_setup("That is a package of its own on this system.")
             .log(outcome.log)
     } else {
-        Check::new(id, title, Status::Failed, "QEMU rejected roomy's display, audio or clipboard configuration")
+        Check::new(id, title, Status::Failed, "QEMU rejected Roomy's display, audio or clipboard configuration")
             .fix_by_setup("QEMU's D-Bus display and audio modules or its virtio graphics devices are probably missing.")
             .log(outcome.log)
     }
@@ -521,7 +521,7 @@ fn check_shared_folders(trial: &Trial, virtiofsd: Option<&Path>) -> Check {
         Ok(daemon) => daemon,
         Err(DaemonFailure::CannotRun(e)) => return unavailable("virtiofsd could not be started", e.to_string()),
         Err(DaemonFailure::DidNotStart) => {
-            return unavailable("virtiofsd did not accept roomy's configuration", read_tail(&log_path, 15));
+            return unavailable("virtiofsd did not accept Roomy's configuration", read_tail(&log_path, 15));
         }
     };
     let chardev = format!("socket,id=fs0,path={}", socket.display());
@@ -554,7 +554,7 @@ fn check_windows(trial: &Trial, env: &Env, qemu: Version) -> Check {
         Ok(tpm) => tpm,
         Err(DaemonFailure::CannotRun(e)) => return unavailable("swtpm could not be started").log(e.to_string()),
         Err(DaemonFailure::DidNotStart) => {
-            return unavailable("swtpm did not accept roomy's configuration").log(read_tail(&log_path, 15));
+            return unavailable("swtpm did not accept Roomy's configuration").log(read_tail(&log_path, 15));
         }
     };
     let vars = trial.scratch.dir.join("windows-firmware-vars");
@@ -723,23 +723,23 @@ mod tests {
     fn report(statuses: &[Status]) -> Report {
         Report {
             generated_utc: "2026-11-16 21:58".into(),
-            facts: vec![("roomy", "0.1.0".into()), ("System", "Test Linux".into())],
+            facts: vec![("Roomy", "0.1.0".into()), ("System", "Test Linux".into())],
             checks: statuses.iter().map(|s| Check::new("x", "Example", *s, "summary")).collect(),
         }
     }
 
     #[test]
     fn verdict_separates_blocking_problems_from_optional_features() {
-        assert_eq!(report(&[Status::Ok]).verdict(), "Everything roomy needs is working.");
+        assert_eq!(report(&[Status::Ok]).verdict(), "Everything Roomy needs is working.");
         assert!(report(&[Status::Ok]).can_run_vms());
         let warned = report(&[Status::Ok, Status::Warning]);
         assert!(warned.can_run_vms());
-        assert_eq!(warned.verdict(), "roomy can run virtual machines. 1 optional feature unavailable.");
+        assert_eq!(warned.verdict(), "Roomy can run virtual machines. 1 optional feature unavailable.");
         let failed = report(&[Status::Failed, Status::Failed, Status::Skipped, Status::Warning]);
         assert!(!failed.can_run_vms());
         assert_eq!(
             failed.verdict(),
-            "roomy cannot run virtual machines yet: 2 problems to fix. 1 optional feature also unavailable."
+            "Roomy cannot run virtual machines yet: 2 problems to fix. 1 optional feature also unavailable."
         );
     }
 
@@ -752,8 +752,8 @@ mod tests {
                 .log("qemu: boom\n"),
         );
         let text = r.to_text();
-        assert!(text.contains("roomy:  0.1.0\nSystem: Test Linux\n"), "{text}");
+        assert!(text.contains("Roomy:  0.1.0\nSystem: Test Linux\n"), "{text}");
         assert!(text.contains("[FAIL] KVM access: /dev/kvm does not exist\n       Fix: first line\n            second line\n       Output:\n         | qemu: boom\n"), "{text}");
-        assert!(text.ends_with("roomy cannot run virtual machines yet: 1 problem to fix.\n"), "{text}");
+        assert!(text.ends_with("Roomy cannot run virtual machines yet: 1 problem to fix.\n"), "{text}");
     }
 }

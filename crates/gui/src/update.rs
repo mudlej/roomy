@@ -114,10 +114,10 @@ impl Updater {
             }
             match found {
                 Ok(release) if release.is_newer() => {
-                    this.show(&format!("roomy {} is available", release.version), Some("Update"));
+                    this.show(&format!("Roomy {} is available", release.version), Some("Update"));
                     this.stage.replace(Stage::Offered(release));
                 }
-                Ok(_) if asked => this.tell(&format!("roomy {VERSION} is the newest version")),
+                Ok(_) if asked => this.tell(&format!("Roomy {VERSION} is the newest version")),
                 Err(e) if asked => this.tell(&format!("Could not check for updates: {e}")),
                 _ => {}
             }
@@ -145,7 +145,7 @@ impl Updater {
 
     fn install(self: &Rc<Self>, release: Release) {
         let version = release.version.clone();
-        self.show(&format!("Downloading roomy {version}…"), None);
+        self.show(&format!("Downloading Roomy {version}…"), None);
         let (env, file) = (self.context.env.clone(), self.file.clone());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -156,10 +156,10 @@ impl Updater {
                     let Some(this) = weak.upgrade() else { return };
                     match update.download.progress() {
                         Progress::Fetching { done, total: Some(total) } if total > 0 => {
-                            this.show(&format!("Downloading roomy {version}… {}%", done * 100 / total), None);
+                            this.show(&format!("Downloading Roomy {version}… {}%", done * 100 / total), None);
                         }
                         Progress::Fetching { .. } => {}
-                        Progress::Checking => this.show(&format!("Checking roomy {version}…"), None),
+                        Progress::Checking => this.show(&format!("Checking Roomy {version}…"), None),
                         Progress::Done(path) => break update.install(&path).map_err(|e| e.to_string()),
                         Progress::Failed(why) => break Err(why),
                         Progress::Stopped => break Err("the download was stopped".to_owned()),
@@ -174,12 +174,12 @@ impl Updater {
             match outcome {
                 Ok(()) => {
                     let done =
-                        format!("roomy {version} is installed. Virtual machines keep running when roomy restarts.");
+                        format!("Roomy {version} is installed. Virtual machines keep running when Roomy restarts.");
                     this.show(&done, Some("Restart"));
                     this.stage.replace(Stage::Installed);
                 }
                 Err(why) => {
-                    this.show(&format!("roomy {version} could not be installed: {why}"), Some("Try Again"));
+                    this.show(&format!("Roomy {version} could not be installed: {why}"), Some("Try Again"));
                     this.stage.replace(Stage::Offered(release));
                 }
             }

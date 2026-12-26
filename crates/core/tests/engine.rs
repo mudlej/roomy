@@ -142,7 +142,7 @@ fn a_guest_is_only_given_what_its_system_can_use() {
     let freebsd = |name: &str| NewVm { os: "freebsd".to_owned(), ..new_vm(name) };
 
     let unknown = vm::create(&host.env(), &vms, NewVm { os: "plan9".to_owned(), ..new_vm("nine") }).unwrap_err();
-    assert!(unknown.message().starts_with("roomy does not know a guest system called 'plan9'; it knows: linux, "));
+    assert!(unknown.message().starts_with("Roomy does not know a guest system called 'plan9'; it knows: linux, "));
     let mut with_gpu = freebsd("fast");
     with_gpu.features.gpu_acceleration = true;
     let refused = vm::create(&host.env(), &vms, with_gpu).unwrap_err();
@@ -185,7 +185,7 @@ fn a_guest_is_only_given_what_its_system_can_use() {
     assert_eq!(moved, ["guest system", "shared folders", "clipboard sharing"]);
     assert!(!arch.load().unwrap().features.clipboard);
     let unknown = change(&arch, Changes { os: Some("plan9".into()), ..Changes::default() }).unwrap_err();
-    assert!(unknown.message().starts_with("roomy does not know a guest system called 'plan9'"), "{unknown}");
+    assert!(unknown.message().starts_with("Roomy does not know a guest system called 'plan9'"), "{unknown}");
 
     // A VM whose file already asks for what its system lacks can still be changed otherwise.
     let mut saved = folder.load().unwrap();

@@ -452,7 +452,7 @@ pub fn resolve(fetch: &dyn Fetch, source: &Source) -> Result<Image> {
             let checksum = checksum_for(fetch, &format!("{url}.sha256"), &file_name)?;
             Image { version: version_in(&file_name), file_name, url, size: None, checksum }
         }
-        Source::Website { page } => return Err(err!("roomy cannot download this one itself; it is offered on {page}")),
+        Source::Website { page } => return Err(err!("Roomy cannot download this one itself; it is offered on {page}")),
     };
     if image.size.is_none() {
         image.size = fetch.size(&image.url);

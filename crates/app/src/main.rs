@@ -12,16 +12,16 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 const HELP: &str = "\
-roomy - simple, reliable virtual machines
+Roomy - simple, reliable virtual machines
 
 Usage:
   roomy
       Open the window.
   roomy doctor [--json] [--report-file <path>]
-      Check that this computer can run roomy's virtual machines. Prints a
+      Check that this computer can run Roomy's virtual machines. Prints a
       report you can copy when something is wrong.
   roomy setup [--yes]
-      Install what roomy needs from your distribution's packages, then run
+      Install what Roomy needs from your distribution's packages, then run
       the checks again. Asks before changing anything unless --yes is given.
 
   roomy vm create --name <name> [--in <folder>] [--os <id>] [--cpus <n>]
@@ -50,7 +50,7 @@ Usage:
   roomy vm delete <vm-folder> --yes   Delete a VM and its disk permanently
 
   roomy image list [<system>]
-      The systems roomy can download for you; given one, its editions and
+      The systems Roomy can download for you; given one, its editions and
       their current versions, as each project publishes them.
   roomy image get <system> [<edition>]
       Download an installation image into your Downloads folder and check it
@@ -58,7 +58,7 @@ Usage:
       interrupted download.
 
   roomy update
-      Replace this roomy with the newest release, when roomy is the single
+      Replace this Roomy with the newest release, when Roomy is the single
       file from the releases page. Running virtual machines are not affected.
 
   roomy --version
@@ -237,12 +237,12 @@ fn run_setup(args: &[String]) -> ExitCode {
     let plan = match setup::advice(&env, &os, &ask) {
         setup::Advice::Install(plan) => plan,
         setup::Advice::ByHand(what_to_do) => {
-            println!("\nroomy cannot install what is missing by itself on {}.", os.pretty_name);
+            println!("\nRoomy cannot install what is missing by itself on {}.", os.pretty_name);
             println!("{what_to_do}");
             return ExitCode::from(EXIT_USAGE);
         }
         setup::Advice::Unknown => {
-            println!("\nroomy does not know how to install packages on {} yet.", os.pretty_name);
+            println!("\nRoomy does not know how to install packages on {} yet.", os.pretty_name);
             println!(
                 "Install these with your package manager, then run '{} doctor' again:",
                 roomy_core::env::roomy_command()
@@ -256,7 +256,7 @@ fn run_setup(args: &[String]) -> ExitCode {
 
     let lines = plan.command_lines();
     let commands = if lines.len() == 1 { "this command" } else { "these commands" };
-    println!("\nroomy can install the required packages with {commands} (run as administrator):");
+    println!("\nRoomy can install the required packages with {commands} (run as administrator):");
     for line in &lines {
         println!("  {line}");
     }

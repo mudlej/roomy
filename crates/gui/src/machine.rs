@@ -431,7 +431,7 @@ impl Machine {
                     this.apply(reply.state);
                 }
                 Ok(Err(e)) => this.tell(&e),
-                Err(_) => this.tell("roomy ran into an internal error carrying that out"),
+                Err(_) => this.tell("Roomy ran into an internal error carrying that out"),
             }
             this.poll();
         });
@@ -459,7 +459,7 @@ impl Machine {
                 Ok(Err(e)) => {
                     crate::show_copyable(&this.window, "The virtual machine could not be started", &e, "Copy Message")
                 }
-                Err(_) => this.tell("roomy ran into an internal error starting the virtual machine"),
+                Err(_) => this.tell("Roomy ran into an internal error starting the virtual machine"),
             }
             this.poll();
         });

@@ -654,7 +654,7 @@ impl Supervisor {
             ClockSync::Synced => None,
             ClockSync::AgentNotRunning => Some(
                 "The guest's clock may be behind until the guest corrects it itself. With the QEMU guest agent \
-                 installed in the guest, roomy corrects it instantly."
+                 installed in the guest, Roomy corrects it instantly."
                     .to_owned(),
             ),
             ClockSync::NoAnswer => Some("The guest's clock may be behind: its agent has not answered yet.".to_owned()),

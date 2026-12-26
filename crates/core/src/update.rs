@@ -83,18 +83,18 @@ pub struct Update {
 /// Starts downloading `release` next to `file`, the single file roomy runs from.
 pub fn start(env: &Env, fetch: &dyn Fetch, release: &Release, file: &Path) -> Result<Update> {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
-        return Err(err!("{} is not a file roomy can replace", file.display()));
+        return Err(err!("{} is not a file Roomy can replace", file.display()));
     };
     // SAFETY: a plain question about a path given as a C string.
     let writable = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
         .is_ok_and(|dir| unsafe { libc::access(dir.as_ptr(), libc::W_OK) } == 0);
     if !writable {
-        return Err(err!("this roomy is in {}, which it may not write to", dir.display()));
+        return Err(err!("this Roomy is in {}, which it may not write to", dir.display()));
     }
     // Named after the user: without a runtime folder of their own, users share the temporary one.
     // SAFETY: getuid has no preconditions and cannot fail.
     let lock = try_lock(&env.runtime_dir.join(format!("roomy-update-{}.lock", unsafe { libc::getuid() })))?
-        .ok_or_else(|| err!("roomy is already being updated in another window or terminal"))?;
+        .ok_or_else(|| err!("Roomy is already being updated in another window or terminal"))?;
     let folder = format!("{DOWNLOADS}/v{}", release.version);
     // Hidden, and named after the version so that what is left of another release is never carried on.
     let hidden = format!(".{}-", name.to_string_lossy());

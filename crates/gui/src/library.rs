@@ -736,7 +736,7 @@ impl Library {
         toolbar.set_content(Some(&toasts));
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("roomy")
+            .title("Roomy")
             .default_width(960)
             .default_height(720)
             .content(&toolbar)

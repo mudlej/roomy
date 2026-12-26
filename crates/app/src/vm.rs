@@ -73,7 +73,7 @@ fn act(env: &Env, folder: &Folder, action: Action) -> Result<String> {
         Action::Status => control::status(env, folder).word(),
         Action::Start => {
             let was_suspended = folder.is_suspended();
-            let exe = roomy_core::env::own_program().map_err(|e| err!("cannot locate the roomy program: {e}"))?;
+            let exe = roomy_core::env::own_program().map_err(|e| err!("cannot locate the Roomy program: {e}"))?;
             control::start(env, folder, &exe)?;
             if was_suspended { "running (continued from saved state)" } else { "running" }
         }

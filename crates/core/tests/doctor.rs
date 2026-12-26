@@ -39,7 +39,7 @@ fn a_bare_host_fails_cleanly_and_says_what_to_do() {
     assert!(!report.can_run_vms());
     assert_eq!(check(&report, "qemu").fix.as_deref(), Some("Run: roomy setup"));
     assert!(check(&report, "kvm").fix.as_deref().unwrap().contains("modprobe kvm_amd or kvm_intel"));
-    assert!(report.to_text().contains("roomy cannot run virtual machines yet: 4 problems to fix."));
+    assert!(report.to_text().contains("Roomy cannot run virtual machines yet: 4 problems to fix."));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn a_qemu_that_is_too_old_is_refused_before_any_trial() {
     let report = doctor::run(&host.env());
     let qemu = check(&report, "qemu");
     assert_eq!(qemu.status, Status::Failed);
-    assert_eq!(qemu.summary, "version 10.0.3 is too old; roomy needs 10.1.0 or newer");
+    assert_eq!(qemu.summary, "version 10.0.3 is too old; Roomy needs 10.1.0 or newer");
     assert_eq!(check(&report, "vm-start").status, Status::Skipped);
     assert_eq!(check(&report, "gpu").status, Status::Skipped);
 }
@@ -111,7 +111,7 @@ fn a_qemu_without_its_display_module_is_one_problem_named_for_what_it_is() {
     assert_eq!(devices.status, Status::Failed);
     assert_eq!(
         devices.summary,
-        "QEMU is installed without its D-Bus display module, which roomy shows the screen through"
+        "QEMU is installed without its D-Bus display module, which Roomy shows the screen through"
     );
     assert_eq!(devices.fix.as_deref(), Some("That is a package of its own on this system. Run: roomy setup"));
     assert_eq!(devices.log.as_deref(), Some("qemu-system-x86_64: Display 'dbus' is not available."));

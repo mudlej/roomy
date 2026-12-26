@@ -15,11 +15,11 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     match update() {
         Ok(Some(version)) => {
-            println!("roomy is now {version}. Virtual machines that are running carry on as they are.");
+            println!("Roomy is now {version}. Virtual machines that are running carry on as they are.");
             ExitCode::SUCCESS
         }
         Ok(None) => {
-            println!("roomy {VERSION} is the newest version.");
+            println!("Roomy {VERSION} is the newest version.");
             ExitCode::SUCCESS
         }
         Err(e) => fail(e),
@@ -29,14 +29,14 @@ pub fn run(args: &[String]) -> ExitCode {
 /// The version roomy was updated to, or `None` when it is the newest already.
 fn update() -> Result<Option<String>> {
     let file = env::single_file_release()
-        .ok_or_else(|| err!("this roomy was installed as a package; update it the way you installed it"))?;
+        .ok_or_else(|| err!("this Roomy was installed as a package; update it the way you installed it"))?;
     let env = Env::system();
     let curl = Curl::new(&env)?;
     let release = update::newest(&curl, Duration::ZERO)?;
     if !release.is_newer() {
         return Ok(None);
     }
-    println!("Updating roomy {VERSION} to {}", release.version);
+    println!("Updating Roomy {VERSION} to {}", release.version);
     let update = update::start(&env, &curl, &release, &file)?;
     let downloaded = watch(&update.download).map_err(|why| err!("{why}"))?;
     update.install(&downloaded)?;

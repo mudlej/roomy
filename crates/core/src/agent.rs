@@ -190,7 +190,7 @@ fn read_line(stream: &mut UnixStream, deadline: Instant) -> std::io::Result<Opti
                 if line.len() >= MAX_REPLY_BYTES {
                     return Err(std::io::Error::new(
                         ErrorKind::InvalidData,
-                        "the agent sent a reply longer than roomy accepts",
+                        "the agent sent a reply longer than Roomy accepts",
                     ));
                 }
                 line.push(byte[0]);

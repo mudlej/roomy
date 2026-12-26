@@ -49,7 +49,7 @@ pub fn folders(library: &Path) -> Result<Vec<PathBuf>> {
     };
     let stored: Stored = toml::from_str(&text).context(format!("{} is not a valid library file", library.display()))?;
     if stored.schema > SCHEMA {
-        return Err(err!("{} was written by a newer version of roomy", library.display()));
+        return Err(err!("{} was written by a newer version of Roomy", library.display()));
     }
     Ok(stored.folders)
 }

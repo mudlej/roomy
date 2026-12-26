@@ -35,7 +35,7 @@ pub(crate) fn fail(message: impl std::fmt::Display) -> ExitCode {
 
 fn find(system: &str) -> Result<&'static Distro> {
     images::distro(system).ok_or_else(|| {
-        err!("roomy does not know a system called '{system}' (see: {} image list)", env::roomy_command())
+        err!("Roomy does not know a system called '{system}' (see: {} image list)", env::roomy_command())
     })
 }
 
@@ -109,7 +109,7 @@ fn get(system: &str, edition: Option<&str>) -> ExitCode {
             None => &distro.editions[0],
         };
         if let Some(page) = edition.website_only() {
-            return Err(err!("roomy cannot download {} {} itself; get it from {page}", distro.name, edition.name));
+            return Err(err!("Roomy cannot download {} {} itself; get it from {page}", distro.name, edition.name));
         }
         let image = images::resolve(&fetcher()?, &edition.source)?;
         let dir = env::downloads_dir()?;

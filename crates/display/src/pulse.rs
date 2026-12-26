@@ -122,7 +122,7 @@ impl Stream {
             minreq: UNSET,
             fragsize: if record { bytes_per_ms * 10 } else { UNSET },
         };
-        let app = c"roomy";
+        let app = c"Roomy";
         let stream = CString::new(name.replace('\0', " ")).unwrap_or_default();
         let direction = if record { PA_STREAM_RECORD } else { PA_STREAM_PLAYBACK };
         let mut error: c_int = 0;

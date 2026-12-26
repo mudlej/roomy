@@ -126,7 +126,7 @@ fn mistakes_on_the_command_line_are_explained() {
     );
     assert_eq!(
         cli.err(&["vm", "create", "--name", "x", "--os", "beos"]),
-        "roomy: roomy does not know a guest system called 'beos'; it knows: linux, archlinux, debian, fedora, \
+        "roomy: Roomy does not know a guest system called 'beos'; it knows: linux, archlinux, debian, fedora, \
          opensuse, ubuntu, freebsd, windows"
     );
     assert!(
@@ -138,7 +138,7 @@ fn mistakes_on_the_command_line_are_explained() {
          accelerated graphics"
     );
     let not_a_vm = cli.err(&["vm", "status", host.base.to_str().unwrap()]);
-    assert!(not_a_vm.contains("is not a roomy virtual machine"), "{not_a_vm}");
+    assert!(not_a_vm.contains("is not a Roomy virtual machine"), "{not_a_vm}");
     let unknown = cli.run(&["vm", "frobnicate", "/tmp"]);
     assert_eq!(unknown.status.code(), Some(2), "an unknown action is reported before the folder is looked at");
     assert!(String::from_utf8_lossy(&unknown.stderr).starts_with("roomy: unknown action 'frobnicate' for 'roomy vm'"));
@@ -206,7 +206,7 @@ fn without_arguments_the_window_opens_or_its_absence_is_explained() {
     assert!(missing.contains("roomy-gui is not installed next to roomy"), "{missing}");
     assert!(missing.contains("roomy doctor"), "{missing}");
     let report = doctor();
-    assert!(report.contains("[WARN] roomy's window: roomy-gui is not installed"), "{report}");
+    assert!(report.contains("[WARN] Roomy's window: roomy-gui is not installed"), "{report}");
 
     // Installed but unable to load its libraries: the loader's message is passed on.
     host.install("fake-window-broken", &window);
@@ -218,7 +218,7 @@ fn without_arguments_the_window_opens_or_its_absence_is_explained() {
     // Working: roomy becomes the window program and tells it where roomy is.
     host.install("fake-window", &window);
     assert_eq!(cli.ok(&[]), format!("window opened by {}", env!("CARGO_BIN_EXE_roomy")));
-    assert!(doctor().contains("[ OK ] roomy's window: the window can start"));
+    assert!(doctor().contains("[ OK ] Roomy's window: the window can start"));
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
 
     assert_eq!(
         cli.err(&["image", "get", "beos"]),
-        "roomy: roomy does not know a system called 'beos' (see: roomy image list)"
+        "roomy: Roomy does not know a system called 'beos' (see: roomy image list)"
     );
     assert_eq!(
         cli.err(&["image", "get", "fedora", "vista"]),
@@ -303,7 +303,7 @@ fn the_systems_roomy_can_download_are_listed_and_unreachable_ones_explained() {
     );
     assert_eq!(
         cli.err(&["image", "get", "zorin"]),
-        "roomy: roomy cannot download Zorin OS Core itself; get it from https://zorin.com/os/download/"
+        "roomy: Roomy cannot download Zorin OS Core itself; get it from https://zorin.com/os/download/"
     );
     // The stand-in curl answers every address as missing: the project's server is named.
     let offline = cli.err(&["image", "get", "archlinux"]);
@@ -322,7 +322,7 @@ fn update_puts_the_newest_release_in_place_of_the_single_file() {
     let cli = Cli { host: &host };
     assert_eq!(
         cli.err(&["update"]),
-        "roomy: this roomy was installed as a package; update it the way you installed it"
+        "roomy: this Roomy was installed as a package; update it the way you installed it"
     );
 
     // As a single file: its launcher names the file and the folder this program runs from.
@@ -344,7 +344,7 @@ fn update_puts_the_newest_release_in_place_of_the_single_file() {
     let this = env!("CARGO_PKG_VERSION");
 
     publish("api.github.com/repos/mudlej/roomy/releases/latest", r#"{"tag_name":"v0.0.1"}"#);
-    assert_eq!(update(), format!("roomy {this} is the newest version."));
+    assert_eq!(update(), format!("Roomy {this} is the newest version."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "this roomy");
 
     publish("api.github.com/repos/mudlej/roomy/releases/latest", r#"{"tag_name":"v99.0.0"}"#);
@@ -355,7 +355,7 @@ fn update_puts_the_newest_release_in_place_of_the_single_file() {
     assert_eq!(
         update(),
         format!(
-            "Updating roomy {this} to 99.0.0\nroomy is now 99.0.0. Virtual machines that are running carry on as they are."
+            "Updating Roomy {this} to 99.0.0\nRoomy is now 99.0.0. Virtual machines that are running carry on as they are."
         )
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "newer roomy");

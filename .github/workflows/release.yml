@@ -43,4 +43,4 @@ jobs:
           the window toolkit come from the distribution: \`setup\` installs them.
           NOTES
           gh release create "$GITHUB_REF_NAME" roomy-x86_64.AppImage SHA256SUMS \
-            --title "roomy $VERSION" --notes-file notes.md --generate-notes --verify-tag
+            --title "Roomy $VERSION" --notes-file notes.md --generate-notes --verify-tag

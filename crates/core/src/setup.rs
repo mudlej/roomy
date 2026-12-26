@@ -20,7 +20,7 @@ pub const REQUIRED_COMPONENTS: &[&str] = &[
     "qemu-img (disk image tool)",
     "virtiofsd 1.13 or newer (shared folders)",
     "UEFI firmware for virtual machines (OVMF / edk2) with its QEMU firmware descriptor",
-    "GTK 4.14 or newer and libadwaita 1.5 or newer (for roomy's window)",
+    "GTK 4.14 or newer and libadwaita 1.5 or newer (for Roomy's window)",
     "The PulseAudio client library, libpulse (for sound; PipeWire systems provide it too)",
     "curl (to download installation images)",
     "swtpm (the security chip a Windows guest needs)",
@@ -208,7 +208,7 @@ pub fn advice(env: &Env, os: &OsRelease, ask: Ask) -> Advice {
             return Advice::ByHand(format!(
                 "This is an image-based system: packages are added to the system image and become available after \
                  a restart.\n  sudo rpm-ostree install --idempotent {}\nThen restart the computer and run '{} \
-                 doctor'. Alternatively, use roomy inside a toolbox or distrobox container, where it can install \
+                 doctor'. Alternatively, use Roomy inside a toolbox or distrobox container, where it can install \
                  what it needs itself.",
                 FEDORA.join(" "),
                 roomy_command()
@@ -228,7 +228,7 @@ pub fn advice(env: &Env, os: &OsRelease, ask: Ask) -> Advice {
             return Advice::ByHand(format!(
                 "This is a transactional system: packages are added to a new snapshot and become available after a \
                  restart.\n  sudo transactional-update pkg install {}\nThen restart the computer and run '{} \
-                 doctor'. Alternatively, use roomy inside a distrobox container, where it can install what it needs \
+                 doctor'. Alternatively, use Roomy inside a distrobox container, where it can install what it needs \
                  itself.",
                 SUSE.join(" "),
                 roomy_command()
@@ -282,7 +282,7 @@ fn apt_advice(env: &Env, os: &OsRelease, ask: Ask) -> Advice {
         };
         return match (release, oldest) {
             (Some(release), Some(oldest)) if release < oldest => Advice::ByHand(format!(
-                "{} has a QEMU older than roomy needs ({MIN_QEMU} or newer), so installing it would not help.\n\
+                "{} has a QEMU older than Roomy needs ({MIN_QEMU} or newer), so installing it would not help.\n\
                  {NEW_ENOUGH_RELEASES}",
                 os.pretty_name
             )),
@@ -302,7 +302,7 @@ fn apt_advice(env: &Env, os: &OsRelease, ask: Ask) -> Advice {
                 apt_install(&other, &["--no-upgrade"]),
             ])
             .note(format!(
-                "{} itself has QEMU {offered}; roomy needs {MIN_QEMU} or newer and takes it from {suite}. This \
+                "{} itself has QEMU {offered}; Roomy needs {MIN_QEMU} or newer and takes it from {suite}. This \
                  replaces QEMU for every program that uses it (GNOME Boxes, virt-manager); shut down running \
                  virtual machines first.",
                 os.pretty_name
@@ -310,7 +310,7 @@ fn apt_advice(env: &Env, os: &OsRelease, ask: Ask) -> Advice {
         );
     }
     let mut text = format!(
-        "{} offers QEMU {offered}; roomy needs {MIN_QEMU} or newer, so installing it would not help.",
+        "{} offers QEMU {offered}; Roomy needs {MIN_QEMU} or newer, so installing it would not help.",
         os.pretty_name
     );
     if os.id == "debian" && !os.version_codename.is_empty() {
@@ -672,7 +672,7 @@ mod tests {
             &[],
             &ask,
         ));
-        assert!(text.starts_with("Linux Mint 22 offers QEMU 8.2.2; roomy needs 10.1.0 or newer"), "{text}");
+        assert!(text.starts_with("Linux Mint 22 offers QEMU 8.2.2; Roomy needs 10.1.0 or newer"), "{text}");
 
         let ask = policy(
             "qemu-system-x86:\n  Installed: (none)\n  Candidate: 1:10.0.13+ds-0+deb13u1\n  Version table:\n     \
@@ -716,7 +716,7 @@ mod tests {
         ));
         assert_eq!(
             text,
-            "Debian GNU/Linux 12 (bookworm) has a QEMU older than roomy needs (10.1.0 or newer), so installing it \
+            "Debian GNU/Linux 12 (bookworm) has a QEMU older than Roomy needs (10.1.0 or newer), so installing it \
              would not help.\nUbuntu has a new enough QEMU from 26.04 on, Debian from 13 with backports."
         );
         by_hand(advice_for("ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n", &[], NOBODY));

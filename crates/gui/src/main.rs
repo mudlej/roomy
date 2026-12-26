@@ -182,7 +182,7 @@ fn main() -> glib::ExitCode {
         && let Some(file) = roomy_core::env::single_file_release()
         && let Err(e) = roomy_core::launcher::keep_for_user(&file)
     {
-        eprintln!("roomy-gui: could not add roomy to the application menu: {e}");
+        eprintln!("roomy-gui: could not add Roomy to the application menu: {e}");
     }
     // A test run must not be swallowed by a window the user already has open.
     let flags = if lab_dir.is_some() { gio::ApplicationFlags::NON_UNIQUE } else { gio::ApplicationFlags::empty() };
@@ -211,7 +211,7 @@ fn main() -> glib::ExitCode {
         use std::os::unix::process::CommandExt;
         // Replaces this process, which lets go of the application's name before the new one asks for it.
         let error = std::process::Command::new(&quitting.roomy_program).exec();
-        eprintln!("roomy-gui: cannot start roomy again: {error}");
+        eprintln!("roomy-gui: cannot start Roomy again: {error}");
     }
     code
 }

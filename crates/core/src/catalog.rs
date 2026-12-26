@@ -261,7 +261,7 @@ pub fn known(id: &str) -> Option<GuestSystem> {
 
 /// For an identifier a user gave: an unknown one is an error naming those there are.
 pub fn chosen(id: &str) -> Result<GuestSystem> {
-    known(id).ok_or_else(|| err!("roomy does not know a guest system called '{id}'; it knows: {}", ids()))
+    known(id).ok_or_else(|| err!("Roomy does not know a guest system called '{id}'; it knows: {}", ids()))
 }
 
 pub fn ids() -> String {
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(known("plan9"), None);
         assert_eq!(
             chosen("plan9").unwrap_err().message(),
-            "roomy does not know a guest system called 'plan9'; it knows: linux, archlinux, debian, fedora, \
+            "Roomy does not know a guest system called 'plan9'; it knows: linux, archlinux, debian, fedora, \
              opensuse, ubuntu, freebsd, windows"
         );
         assert_eq!(LINUX.install_helpers, None);

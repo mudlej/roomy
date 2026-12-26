@@ -117,7 +117,7 @@ impl Doctor {
         let blocked = !report.can_run_vms();
         let (title, button) = match (report.setup_helps() && !self.installed.get(), blocked) {
             (true, true) => (
-                "This computer cannot run virtual machines yet: something roomy needs is not installed.",
+                "This computer cannot run virtual machines yet: something Roomy needs is not installed.",
                 Some("Install…"),
             ),
             (true, false) => ("Some features need packages that are not installed.", Some("Install…")),
@@ -170,10 +170,10 @@ impl Doctor {
                     ),
                 ),
                 (setup::Advice::ByHand(what_to_do), _) => {
-                    this.explain(&format!("roomy cannot install this by itself on {system}"), &what_to_do)
+                    this.explain(&format!("Roomy cannot install this by itself on {system}"), &what_to_do)
                 }
                 (setup::Advice::Unknown, _) => this.explain(
-                    &format!("roomy does not know the packages of {system}"),
+                    &format!("Roomy does not know the packages of {system}"),
                     &format!(
                         "Install these with your package manager, then check this computer again:\n\n{}",
                         setup::REQUIRED_COMPONENTS.join("\n")
@@ -189,7 +189,7 @@ impl Doctor {
     }
 
     fn confirm(self: &Rc<Self>, plan: setup::InstallPlan, commands: Vec<Vec<String>>) {
-        let mut body = String::from("roomy will run this as administrator:\n\n");
+        let mut body = String::from("Roomy will run this as administrator:\n\n");
         for line in plan.command_lines() {
             body.push_str(&line);
             body.push('\n');

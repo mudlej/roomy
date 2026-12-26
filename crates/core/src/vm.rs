@@ -154,7 +154,7 @@ impl Config {
             text.parse::<toml::Table>().ok().and_then(|table| table.get("schema").and_then(toml::Value::as_integer));
         if let Some(found) = schema.filter(|found| *found > i64::from(SCHEMA)) {
             return Err(err!(
-                "this virtual machine was saved by a newer version of roomy (format {found}; this version reads up to {SCHEMA})"
+                "this virtual machine was saved by a newer version of Roomy (format {found}; this version reads up to {SCHEMA})"
             ));
         }
         let config: Config = toml::from_str(text).map_err(|e| err!("{}", e.to_string().trim()))?;
@@ -187,7 +187,7 @@ impl Config {
             FIRMWARE_VARS_FILE => Some("the firmware variables"),
             _ => None,
         } {
-            return Err(err!("the disk cannot be called '{}': roomy uses that name for {what}", self.disk));
+            return Err(err!("the disk cannot be called '{}': Roomy uses that name for {what}", self.disk));
         }
         for (i, share) in self.shared_folders.iter().enumerate() {
             let valid = !share.name.is_empty()
@@ -235,7 +235,7 @@ impl Folder {
     pub fn open(dir: &Path) -> Result<Folder> {
         let dir = dir.canonicalize().context(format!("cannot open {}", dir.display()))?;
         if !dir.join(CONFIG_FILE).is_file() {
-            return Err(err!("{} is not a roomy virtual machine (no {CONFIG_FILE} inside)", dir.display()));
+            return Err(err!("{} is not a Roomy virtual machine (no {CONFIG_FILE} inside)", dir.display()));
         }
         Ok(Folder { dir })
     }
@@ -453,7 +453,7 @@ fn check_importable(qemu_img: &Path, source: &Path) -> Result<()> {
     let shown = source.display();
     if format != "qcow2" {
         return Err(err!(
-            "{shown} is a {format} disk image, and roomy starts from qcow2 images. Convert it first: \
+            "{shown} is a {format} disk image, and Roomy starts from qcow2 images. Convert it first: \
              qemu-img convert -O qcow2 '{shown}' converted.qcow2"
         ));
     }
@@ -629,7 +629,7 @@ mod tests {
     fn files_from_a_newer_roomy_are_refused_with_an_explanation() {
         let text = example_config().to_toml().replace("schema = 1", "schema = 2") + "new_thing = true\n";
         let error = Config::parse(&text).unwrap_err();
-        assert!(error.message().contains("newer version of roomy"), "{error}");
+        assert!(error.message().contains("newer version of Roomy"), "{error}");
     }
 
     #[test]
@@ -661,7 +661,7 @@ mod tests {
             let mut config = example_config();
             config.disk = name.into();
             let message = config.validate().unwrap_err().message().to_owned();
-            assert!(message.contains("roomy uses that name for") && message.contains(why), "{message}");
+            assert!(message.contains("Roomy uses that name for") && message.contains(why), "{message}");
         }
         assert!(broken(|c| c.shared_folders = vec![share("my files")]).contains("not usable"));
         assert!(broken(|c| c.shared_folders = vec![share("docs"), share("docs")]).contains("both named 'docs'"));
