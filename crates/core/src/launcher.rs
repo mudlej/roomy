@@ -38,12 +38,11 @@ pub fn keep_for_user(file: &Path) -> io::Result<()> {
 /// Nothing is written where roomy is also installed as a package (an entry in `system_dirs`),
 /// and an entry of the same name that the user made themselves is left as it is.
 pub fn keep(data_home: &Path, system_dirs: &[PathBuf], file: &Path) -> io::Result<()> {
-    let icons = data_home.join("icons/hicolor/scalable/apps");
-    let old_entry = data_home.join("applications").join(format!("{OLD_ID}.desktop"));
-    if std::fs::read_to_string(&old_entry).is_ok_and(|existing| is_ours(&existing)) {
-        std::fs::remove_file(&old_entry)?;
-        let _ = std::fs::remove_file(icons.join(format!("{OLD_ID}.svg")));
-    }
+    write_entry(data_home, system_dirs, file)?;
+    remove_old_entry(data_home)
+}
+
+fn write_entry(data_home: &Path, system_dirs: &[PathBuf], file: &Path) -> io::Result<()> {
     let entry_in = |dir: &Path| dir.join("applications").join(format!("{APP_ID}.desktop"));
     if system_dirs.iter().any(|dir| dir != data_home && entry_in(dir).exists()) {
         return Ok(());
@@ -53,7 +52,20 @@ pub fn keep(data_home: &Path, system_dirs: &[PathBuf], file: &Path) -> io::Resul
         return Ok(());
     }
     write_if_different(&entry, &entry_for(file))?;
-    write_if_different(&icons.join(format!("{APP_ID}.svg")), ICON)
+    write_if_different(&icon_in(data_home, APP_ID), ICON)
+}
+
+fn remove_old_entry(data_home: &Path) -> io::Result<()> {
+    let entry = data_home.join("applications").join(format!("{OLD_ID}.desktop"));
+    if std::fs::read_to_string(&entry).is_ok_and(|existing| is_ours(&existing)) {
+        std::fs::remove_file(&entry)?;
+        let _ = std::fs::remove_file(icon_in(data_home, OLD_ID));
+    }
+    Ok(())
+}
+
+fn icon_in(data_home: &Path, id: &str) -> PathBuf {
+    data_home.join("icons/hicolor/scalable/apps").join(format!("{id}.svg"))
 }
 
 fn is_ours(entry: &str) -> bool {
@@ -168,6 +180,21 @@ mod tests {
         std::fs::write(&old, "[Desktop Entry]\nExec=my-own-wrapper\n").unwrap();
         keep(&home, &[], file).unwrap();
         assert!(old.exists());
+    }
+
+    #[test]
+    fn the_entry_under_the_old_name_stays_when_the_new_one_cannot_be_written() {
+        let dir = TempDir::new("launcher");
+        let home = dir.join("home");
+        let old = home.join("applications/com.mudlej.Roomy.desktop");
+        let old_icon = home.join("icons/hicolor/scalable/apps/com.mudlej.Roomy.svg");
+        let file = Path::new("/home/me/roomy.AppImage");
+        write_if_different(&old, &entry_for(file)).unwrap();
+        write_if_different(&old_icon, ICON).unwrap();
+        std::fs::create_dir(home.join("applications/com.mudlej.roomy.desktop")).unwrap();
+
+        assert!(keep(&home, &[], file).is_err());
+        assert!(old.exists() && old_icon.exists());
     }
 
     #[test]
